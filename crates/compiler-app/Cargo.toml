@@ -1,0 +1,29 @@
+[package]
+name = "rustpiler"
+version = "0.1.0"
+default-run = "rustpiler"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "RustPiler native GPUI workbench"
+
+[[bin]]
+name = "rustpiler"
+path = "src/main.rs"
+
+[dependencies]
+compiler-core.workspace = true
+gpui-kit = { workspace = true, features = ["tree-sitter-rust"] }
+anyhow.workspace = true
+tempfile.workspace = true
+serde_json = "1"
+lsp-types = "0.97"
+ropey = "2.0.0-beta.1"
+regex = "1"
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true
+

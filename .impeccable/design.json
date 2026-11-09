@@ -1,0 +1,796 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-09T09:31:49Z",
+  "title": "Design System: RustPiler",
+  "extensions": {
+    "colorMeta": {
+      "dark-background": {
+        "role": "neutral",
+        "displayName": "Dark Chrome",
+        "tonalRamp": [
+          "oklch(15% 0.01578 256.82)",
+          "oklch(26% 0.01578 256.82)",
+          "oklch(38% 0.01578 256.82)",
+          "oklch(49% 0.01578 256.82)",
+          "oklch(61% 0.01578 256.82)",
+          "oklch(72% 0.01578 256.82)",
+          "oklch(84% 0.01578 256.82)",
+          "oklch(95% 0.01578 256.82)"
+        ]
+      },
+      "dark-panel": {
+        "role": "neutral",
+        "displayName": "Dark Panel",
+        "tonalRamp": [
+          "oklch(15% 0.02164 257.28)",
+          "oklch(26% 0.02164 257.28)",
+          "oklch(38% 0.02164 257.28)",
+          "oklch(49% 0.02164 257.28)",
+          "oklch(61% 0.02164 257.28)",
+          "oklch(72% 0.02164 257.28)",
+          "oklch(84% 0.02164 257.28)",
+          "oklch(95% 0.02164 257.28)"
+        ]
+      },
+      "dark-canvas": {
+        "role": "neutral",
+        "displayName": "Dark Diagram canvas",
+        "tonalRamp": [
+          "oklch(15% 0.01621 256.83)",
+          "oklch(26% 0.01621 256.83)",
+          "oklch(38% 0.01621 256.83)",
+          "oklch(49% 0.01621 256.83)",
+          "oklch(61% 0.01621 256.83)",
+          "oklch(72% 0.01621 256.83)",
+          "oklch(84% 0.01621 256.83)",
+          "oklch(95% 0.01621 256.83)"
+        ]
+      },
+      "dark-line": {
+        "role": "neutral",
+        "displayName": "Dark Divider",
+        "tonalRamp": [
+          "oklch(15% 0.02985 256.23)",
+          "oklch(26% 0.02985 256.23)",
+          "oklch(38% 0.02985 256.23)",
+          "oklch(49% 0.02985 256.23)",
+          "oklch(61% 0.02985 256.23)",
+          "oklch(72% 0.02985 256.23)",
+          "oklch(84% 0.02985 256.23)",
+          "oklch(95% 0.02985 256.23)"
+        ]
+      },
+      "dark-text": {
+        "role": "neutral",
+        "displayName": "Dark Technical ink",
+        "tonalRamp": [
+          "oklch(15% 0.01379 258.35)",
+          "oklch(26% 0.01379 258.35)",
+          "oklch(38% 0.01379 258.35)",
+          "oklch(49% 0.01379 258.35)",
+          "oklch(61% 0.01379 258.35)",
+          "oklch(72% 0.01379 258.35)",
+          "oklch(84% 0.01379 258.35)",
+          "oklch(95% 0.01379 258.35)"
+        ]
+      },
+      "dark-muted": {
+        "role": "neutral",
+        "displayName": "Dark Supporting ink",
+        "tonalRamp": [
+          "oklch(15% 0.02793 251.73)",
+          "oklch(26% 0.02793 251.73)",
+          "oklch(38% 0.02793 251.73)",
+          "oklch(49% 0.02793 251.73)",
+          "oklch(61% 0.02793 251.73)",
+          "oklch(72% 0.02793 251.73)",
+          "oklch(84% 0.02793 251.73)",
+          "oklch(95% 0.02793 251.73)"
+        ]
+      },
+      "dark-blue": {
+        "role": "primary",
+        "displayName": "Dark Provenance blue",
+        "tonalRamp": [
+          "oklch(15% 0.12113 261.17)",
+          "oklch(26% 0.12113 261.17)",
+          "oklch(38% 0.12113 261.17)",
+          "oklch(49% 0.12113 261.17)",
+          "oklch(61% 0.12113 261.17)",
+          "oklch(72% 0.12113 261.17)",
+          "oklch(84% 0.12113 261.17)",
+          "oklch(95% 0.12113 261.17)"
+        ]
+      },
+      "dark-green": {
+        "role": "secondary",
+        "displayName": "Dark Verified green",
+        "tonalRamp": [
+          "oklch(15% 0.09248 169.91)",
+          "oklch(26% 0.09248 169.91)",
+          "oklch(38% 0.09248 169.91)",
+          "oklch(49% 0.09248 169.91)",
+          "oklch(61% 0.09248 169.91)",
+          "oklch(72% 0.09248 169.91)",
+          "oklch(84% 0.09248 169.91)",
+          "oklch(95% 0.09248 169.91)"
+        ]
+      },
+      "dark-amber": {
+        "role": "tertiary",
+        "displayName": "Dark Transformation amber",
+        "tonalRamp": [
+          "oklch(15% 0.09524 79.44)",
+          "oklch(26% 0.09524 79.44)",
+          "oklch(38% 0.09524 79.44)",
+          "oklch(49% 0.09524 79.44)",
+          "oklch(61% 0.09524 79.44)",
+          "oklch(72% 0.09524 79.44)",
+          "oklch(84% 0.09524 79.44)",
+          "oklch(95% 0.09524 79.44)"
+        ]
+      },
+      "dark-red": {
+        "role": "tertiary",
+        "displayName": "Dark Diagnostic red",
+        "tonalRamp": [
+          "oklch(15% 0.13012 15.80)",
+          "oklch(26% 0.13012 15.80)",
+          "oklch(38% 0.13012 15.80)",
+          "oklch(49% 0.13012 15.80)",
+          "oklch(61% 0.13012 15.80)",
+          "oklch(72% 0.13012 15.80)",
+          "oklch(84% 0.13012 15.80)",
+          "oklch(95% 0.13012 15.80)"
+        ]
+      },
+      "dark-purple": {
+        "role": "secondary",
+        "displayName": "Dark Syntax violet",
+        "tonalRamp": [
+          "oklch(15% 0.09863 302.40)",
+          "oklch(26% 0.09863 302.40)",
+          "oklch(38% 0.09863 302.40)",
+          "oklch(49% 0.09863 302.40)",
+          "oklch(61% 0.09863 302.40)",
+          "oklch(72% 0.09863 302.40)",
+          "oklch(84% 0.09863 302.40)",
+          "oklch(95% 0.09863 302.40)"
+        ]
+      },
+      "light-background": {
+        "role": "neutral",
+        "displayName": "Light Chrome",
+        "tonalRamp": [
+          "oklch(15% 0.00454 258.32)",
+          "oklch(26% 0.00454 258.32)",
+          "oklch(38% 0.00454 258.32)",
+          "oklch(49% 0.00454 258.32)",
+          "oklch(61% 0.00454 258.32)",
+          "oklch(72% 0.00454 258.32)",
+          "oklch(84% 0.00454 258.32)",
+          "oklch(95% 0.00454 258.32)"
+        ]
+      },
+      "light-panel": {
+        "role": "neutral",
+        "displayName": "Light Panel",
+        "tonalRamp": [
+          "oklch(15% 0.00000 0.00)",
+          "oklch(26% 0.00000 0.00)",
+          "oklch(38% 0.00000 0.00)",
+          "oklch(49% 0.00000 0.00)",
+          "oklch(61% 0.00000 0.00)",
+          "oklch(72% 0.00000 0.00)",
+          "oklch(84% 0.00000 0.00)",
+          "oklch(95% 0.00000 0.00)"
+        ]
+      },
+      "light-canvas": {
+        "role": "neutral",
+        "displayName": "Light Diagram canvas",
+        "tonalRamp": [
+          "oklch(15% 0.00341 247.86)",
+          "oklch(26% 0.00341 247.86)",
+          "oklch(38% 0.00341 247.86)",
+          "oklch(49% 0.00341 247.86)",
+          "oklch(61% 0.00341 247.86)",
+          "oklch(72% 0.00341 247.86)",
+          "oklch(84% 0.00341 247.86)",
+          "oklch(95% 0.00341 247.86)"
+        ]
+      },
+      "light-line": {
+        "role": "neutral",
+        "displayName": "Light Divider",
+        "tonalRamp": [
+          "oklch(15% 0.01513 260.73)",
+          "oklch(26% 0.01513 260.73)",
+          "oklch(38% 0.01513 260.73)",
+          "oklch(49% 0.01513 260.73)",
+          "oklch(61% 0.01513 260.73)",
+          "oklch(72% 0.01513 260.73)",
+          "oklch(84% 0.01513 260.73)",
+          "oklch(95% 0.01513 260.73)"
+        ]
+      },
+      "light-text": {
+        "role": "neutral",
+        "displayName": "Light Technical ink",
+        "tonalRamp": [
+          "oklch(15% 0.03755 256.63)",
+          "oklch(26% 0.03755 256.63)",
+          "oklch(38% 0.03755 256.63)",
+          "oklch(49% 0.03755 256.63)",
+          "oklch(61% 0.03755 256.63)",
+          "oklch(72% 0.03755 256.63)",
+          "oklch(84% 0.03755 256.63)",
+          "oklch(95% 0.03755 256.63)"
+        ]
+      },
+      "light-muted": {
+        "role": "neutral",
+        "displayName": "Light Supporting ink",
+        "tonalRamp": [
+          "oklch(15% 0.03655 255.69)",
+          "oklch(26% 0.03655 255.69)",
+          "oklch(38% 0.03655 255.69)",
+          "oklch(49% 0.03655 255.69)",
+          "oklch(61% 0.03655 255.69)",
+          "oklch(72% 0.03655 255.69)",
+          "oklch(84% 0.03655 255.69)",
+          "oklch(95% 0.03655 255.69)"
+        ]
+      },
+      "light-blue": {
+        "role": "primary",
+        "displayName": "Light Provenance blue",
+        "tonalRamp": [
+          "oklch(15% 0.14730 258.84)",
+          "oklch(26% 0.14730 258.84)",
+          "oklch(38% 0.14730 258.84)",
+          "oklch(49% 0.14730 258.84)",
+          "oklch(61% 0.14730 258.84)",
+          "oklch(72% 0.14730 258.84)",
+          "oklch(84% 0.14730 258.84)",
+          "oklch(95% 0.14730 258.84)"
+        ]
+      },
+      "light-green": {
+        "role": "secondary",
+        "displayName": "Light Verified green",
+        "tonalRamp": [
+          "oklch(15% 0.08890 167.25)",
+          "oklch(26% 0.08890 167.25)",
+          "oklch(38% 0.08890 167.25)",
+          "oklch(49% 0.08890 167.25)",
+          "oklch(61% 0.08890 167.25)",
+          "oklch(72% 0.08890 167.25)",
+          "oklch(84% 0.08890 167.25)",
+          "oklch(95% 0.08890 167.25)"
+        ]
+      },
+      "light-amber": {
+        "role": "tertiary",
+        "displayName": "Light Transformation amber",
+        "tonalRamp": [
+          "oklch(15% 0.10542 68.37)",
+          "oklch(26% 0.10542 68.37)",
+          "oklch(38% 0.10542 68.37)",
+          "oklch(49% 0.10542 68.37)",
+          "oklch(61% 0.10542 68.37)",
+          "oklch(72% 0.10542 68.37)",
+          "oklch(84% 0.10542 68.37)",
+          "oklch(95% 0.10542 68.37)"
+        ]
+      },
+      "light-red": {
+        "role": "tertiary",
+        "displayName": "Light Diagnostic red",
+        "tonalRamp": [
+          "oklch(15% 0.17333 16.80)",
+          "oklch(26% 0.17333 16.80)",
+          "oklch(38% 0.17333 16.80)",
+          "oklch(49% 0.17333 16.80)",
+          "oklch(61% 0.17333 16.80)",
+          "oklch(72% 0.17333 16.80)",
+          "oklch(84% 0.17333 16.80)",
+          "oklch(95% 0.17333 16.80)"
+        ]
+      },
+      "light-purple": {
+        "role": "secondary",
+        "displayName": "Light Syntax violet",
+        "tonalRamp": [
+          "oklch(15% 0.14957 303.10)",
+          "oklch(26% 0.14957 303.10)",
+          "oklch(38% 0.14957 303.10)",
+          "oklch(49% 0.14957 303.10)",
+          "oklch(61% 0.14957 303.10)",
+          "oklch(72% 0.14957 303.10)",
+          "oklch(84% 0.14957 303.10)",
+          "oklch(95% 0.14957 303.10)"
+        ]
+      },
+      "dark-syntax-keyword": {
+        "role": "secondary",
+        "displayName": "Dark Syntax Keyword",
+        "tonalRamp": [
+          "oklch(15% 0.11605 304.74)",
+          "oklch(26% 0.11605 304.74)",
+          "oklch(38% 0.11605 304.74)",
+          "oklch(49% 0.11605 304.74)",
+          "oklch(61% 0.11605 304.74)",
+          "oklch(72% 0.11605 304.74)",
+          "oklch(84% 0.11605 304.74)",
+          "oklch(95% 0.11605 304.74)"
+        ]
+      },
+      "light-syntax-keyword": {
+        "role": "secondary",
+        "displayName": "Light Syntax Keyword",
+        "tonalRamp": [
+          "oklch(15% 0.16497 301.13)",
+          "oklch(26% 0.16497 301.13)",
+          "oklch(38% 0.16497 301.13)",
+          "oklch(49% 0.16497 301.13)",
+          "oklch(61% 0.16497 301.13)",
+          "oklch(72% 0.16497 301.13)",
+          "oklch(84% 0.16497 301.13)",
+          "oklch(95% 0.16497 301.13)"
+        ]
+      },
+      "dark-syntax-literal": {
+        "role": "secondary",
+        "displayName": "Dark Syntax Literal",
+        "tonalRamp": [
+          "oklch(15% 0.09335 171.02)",
+          "oklch(26% 0.09335 171.02)",
+          "oklch(38% 0.09335 171.02)",
+          "oklch(49% 0.09335 171.02)",
+          "oklch(61% 0.09335 171.02)",
+          "oklch(72% 0.09335 171.02)",
+          "oklch(84% 0.09335 171.02)",
+          "oklch(95% 0.09335 171.02)"
+        ]
+      },
+      "light-syntax-literal": {
+        "role": "secondary",
+        "displayName": "Light Syntax Literal",
+        "tonalRamp": [
+          "oklch(15% 0.08669 167.45)",
+          "oklch(26% 0.08669 167.45)",
+          "oklch(38% 0.08669 167.45)",
+          "oklch(49% 0.08669 167.45)",
+          "oklch(61% 0.08669 167.45)",
+          "oklch(72% 0.08669 167.45)",
+          "oklch(84% 0.08669 167.45)",
+          "oklch(95% 0.08669 167.45)"
+        ]
+      },
+      "dark-syntax-comment": {
+        "role": "neutral",
+        "displayName": "Dark Syntax Comment",
+        "tonalRamp": [
+          "oklch(15% 0.02412 254.45)",
+          "oklch(26% 0.02412 254.45)",
+          "oklch(38% 0.02412 254.45)",
+          "oklch(49% 0.02412 254.45)",
+          "oklch(61% 0.02412 254.45)",
+          "oklch(72% 0.02412 254.45)",
+          "oklch(84% 0.02412 254.45)",
+          "oklch(95% 0.02412 254.45)"
+        ]
+      },
+      "light-syntax-comment": {
+        "role": "neutral",
+        "displayName": "Light Syntax Comment",
+        "tonalRamp": [
+          "oklch(15% 0.02962 253.71)",
+          "oklch(26% 0.02962 253.71)",
+          "oklch(38% 0.02962 253.71)",
+          "oklch(49% 0.02962 253.71)",
+          "oklch(61% 0.02962 253.71)",
+          "oklch(72% 0.02962 253.71)",
+          "oklch(84% 0.02962 253.71)",
+          "oklch(95% 0.02962 253.71)"
+        ]
+      },
+      "dark-source-highlight": {
+        "role": "primary",
+        "displayName": "Dark Source Highlight",
+        "tonalRamp": [
+          "oklch(15% 0.13541 260.19)",
+          "oklch(26% 0.13541 260.19)",
+          "oklch(38% 0.13541 260.19)",
+          "oklch(49% 0.13541 260.19)",
+          "oklch(61% 0.13541 260.19)",
+          "oklch(72% 0.13541 260.19)",
+          "oklch(84% 0.13541 260.19)",
+          "oklch(95% 0.13541 260.19)"
+        ]
+      },
+      "light-source-highlight": {
+        "role": "primary",
+        "displayName": "Light Source Highlight",
+        "tonalRamp": [
+          "oklch(15% 0.16793 260.14)",
+          "oklch(26% 0.16793 260.14)",
+          "oklch(38% 0.16793 260.14)",
+          "oklch(49% 0.16793 260.14)",
+          "oklch(61% 0.16793 260.14)",
+          "oklch(72% 0.16793 260.14)",
+          "oklch(84% 0.16793 260.14)",
+          "oklch(95% 0.16793 260.14)"
+        ]
+      },
+      "diagnostic-underline": {
+        "role": "tertiary",
+        "displayName": "Diagnostic Underline",
+        "tonalRamp": [
+          "oklch(15% 0.16960 17.60)",
+          "oklch(26% 0.16960 17.60)",
+          "oklch(38% 0.16960 17.60)",
+          "oklch(49% 0.16960 17.60)",
+          "oklch(61% 0.16960 17.60)",
+          "oklch(72% 0.16960 17.60)",
+          "oklch(84% 0.16960 17.60)",
+          "oklch(95% 0.16960 17.60)"
+        ]
+      },
+      "control-ink": {
+        "role": "neutral",
+        "displayName": "Control Ink",
+        "tonalRamp": [
+          "oklch(15% 0.00000 0.00)",
+          "oklch(26% 0.00000 0.00)",
+          "oklch(38% 0.00000 0.00)",
+          "oklch(49% 0.00000 0.00)",
+          "oklch(61% 0.00000 0.00)",
+          "oklch(72% 0.00000 0.00)",
+          "oklch(84% 0.00000 0.00)",
+          "oklch(95% 0.00000 0.00)"
+        ]
+      },
+      "control-paper": {
+        "role": "neutral",
+        "displayName": "Control Paper",
+        "tonalRamp": [
+          "oklch(15% 0.00000 0.00)",
+          "oklch(26% 0.00000 0.00)",
+          "oklch(38% 0.00000 0.00)",
+          "oklch(49% 0.00000 0.00)",
+          "oklch(61% 0.00000 0.00)",
+          "oklch(72% 0.00000 0.00)",
+          "oklch(84% 0.00000 0.00)",
+          "oklch(95% 0.00000 0.00)"
+        ]
+      },
+      "control-ink-hover": {
+        "role": "neutral",
+        "displayName": "Control Ink Hover",
+        "tonalRamp": [
+          "oklch(15% 0.00000 0.00)",
+          "oklch(26% 0.00000 0.00)",
+          "oklch(38% 0.00000 0.00)",
+          "oklch(49% 0.00000 0.00)",
+          "oklch(61% 0.00000 0.00)",
+          "oklch(72% 0.00000 0.00)",
+          "oklch(84% 0.00000 0.00)",
+          "oklch(95% 0.00000 0.00)"
+        ]
+      },
+      "control-ink-active": {
+        "role": "neutral",
+        "displayName": "Control Ink Active",
+        "tonalRamp": [
+          "oklch(15% 0.00000 0.00)",
+          "oklch(26% 0.00000 0.00)",
+          "oklch(38% 0.00000 0.00)",
+          "oklch(49% 0.00000 0.00)",
+          "oklch(61% 0.00000 0.00)",
+          "oklch(72% 0.00000 0.00)",
+          "oklch(84% 0.00000 0.00)",
+          "oklch(95% 0.00000 0.00)"
+        ]
+      },
+      "control-paper-hover": {
+        "role": "neutral",
+        "displayName": "Control Paper Hover",
+        "tonalRamp": [
+          "oklch(15% 0.00000 0.00)",
+          "oklch(26% 0.00000 0.00)",
+          "oklch(38% 0.00000 0.00)",
+          "oklch(49% 0.00000 0.00)",
+          "oklch(61% 0.00000 0.00)",
+          "oklch(72% 0.00000 0.00)",
+          "oklch(84% 0.00000 0.00)",
+          "oklch(95% 0.00000 0.00)"
+        ]
+      },
+      "control-paper-active": {
+        "role": "neutral",
+        "displayName": "Control Paper Active",
+        "tonalRamp": [
+          "oklch(15% 0.00000 0.00)",
+          "oklch(26% 0.00000 0.00)",
+          "oklch(38% 0.00000 0.00)",
+          "oklch(49% 0.00000 0.00)",
+          "oklch(61% 0.00000 0.00)",
+          "oklch(72% 0.00000 0.00)",
+          "oklch(84% 0.00000 0.00)",
+          "oklch(95% 0.00000 0.00)"
+        ]
+      },
+      "control-dark-border": {
+        "role": "neutral",
+        "displayName": "Control Dark Border",
+        "tonalRamp": [
+          "oklch(15% 0.00000 0.00)",
+          "oklch(26% 0.00000 0.00)",
+          "oklch(38% 0.00000 0.00)",
+          "oklch(49% 0.00000 0.00)",
+          "oklch(61% 0.00000 0.00)",
+          "oklch(72% 0.00000 0.00)",
+          "oklch(84% 0.00000 0.00)",
+          "oklch(95% 0.00000 0.00)"
+        ]
+      },
+      "control-dark-hover": {
+        "role": "neutral",
+        "displayName": "Control Dark Hover",
+        "tonalRamp": [
+          "oklch(15% 0.00000 0.00)",
+          "oklch(26% 0.00000 0.00)",
+          "oklch(38% 0.00000 0.00)",
+          "oklch(49% 0.00000 0.00)",
+          "oklch(61% 0.00000 0.00)",
+          "oklch(72% 0.00000 0.00)",
+          "oklch(84% 0.00000 0.00)",
+          "oklch(95% 0.00000 0.00)"
+        ]
+      },
+      "control-dark-active": {
+        "role": "neutral",
+        "displayName": "Control Dark Active",
+        "tonalRamp": [
+          "oklch(15% 0.00000 0.00)",
+          "oklch(26% 0.00000 0.00)",
+          "oklch(38% 0.00000 0.00)",
+          "oklch(49% 0.00000 0.00)",
+          "oklch(61% 0.00000 0.00)",
+          "oklch(72% 0.00000 0.00)",
+          "oklch(84% 0.00000 0.00)",
+          "oklch(95% 0.00000 0.00)"
+        ]
+      },
+      "control-light-active": {
+        "role": "neutral",
+        "displayName": "Control Light Active",
+        "tonalRamp": [
+          "oklch(15% 0.00000 0.00)",
+          "oklch(26% 0.00000 0.00)",
+          "oklch(38% 0.00000 0.00)",
+          "oklch(49% 0.00000 0.00)",
+          "oklch(61% 0.00000 0.00)",
+          "oklch(72% 0.00000 0.00)",
+          "oklch(84% 0.00000 0.00)",
+          "oklch(95% 0.00000 0.00)"
+        ]
+      },
+      "control-ring-light": {
+        "role": "neutral",
+        "displayName": "Control Ring Light",
+        "tonalRamp": [
+          "oklch(15% 0.00000 0.00)",
+          "oklch(26% 0.00000 0.00)",
+          "oklch(38% 0.00000 0.00)",
+          "oklch(49% 0.00000 0.00)",
+          "oklch(61% 0.00000 0.00)",
+          "oklch(72% 0.00000 0.00)",
+          "oklch(84% 0.00000 0.00)",
+          "oklch(95% 0.00000 0.00)"
+        ]
+      },
+      "control-ring-dark": {
+        "role": "neutral",
+        "displayName": "Control Ring Dark",
+        "tonalRamp": [
+          "oklch(15% 0.00000 0.00)",
+          "oklch(26% 0.00000 0.00)",
+          "oklch(38% 0.00000 0.00)",
+          "oklch(49% 0.00000 0.00)",
+          "oklch(61% 0.00000 0.00)",
+          "oklch(72% 0.00000 0.00)",
+          "oklch(84% 0.00000 0.00)",
+          "oklch(95% 0.00000 0.00)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "title": {
+        "displayName": "Title",
+        "purpose": "App name and current-operation headings; compact semibold panel headings use local sizes."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "App-owned base interface text."
+      },
+      "description": {
+        "displayName": "Description",
+        "purpose": "Inspector explanation paragraphs with expanded line height."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Hints, metadata, trace content, and compact code/output lines; technical content uses Menlo."
+      },
+      "micro": {
+        "displayName": "Micro",
+        "purpose": "Indices, coordinates, phase ordinals, and edge labels."
+      },
+      "code": {
+        "displayName": "Code",
+        "purpose": "Editable Mini source with Menlo and line numbers."
+      },
+      "graph-label": {
+        "displayName": "Graph Label",
+        "purpose": "Base graph artifact label at 100%; scale with a 12px floor at zoom >=70%."
+      },
+      "graph-detail": {
+        "displayName": "Graph Detail",
+        "purpose": "Base graph detail at 100%; scale with a 10px floor at zoom >=70%."
+      },
+      "command-small": {
+        "displayName": "Command Small",
+        "purpose": "GPUI Kit small toolbar and replay command labels."
+      },
+      "command-xsmall": {
+        "displayName": "Command Xsmall",
+        "purpose": "GPUI Kit extra-small secondary commands and phase text."
+      },
+      "technical-label": {
+        "displayName": "Technical Label",
+        "purpose": "Compact Menlo identifiers, source provenance snippets, generated code, and output."
+      }
+    },
+    "shadows": [
+      {
+        "name": "workspace",
+        "value": "none",
+        "purpose": "Persistent app-owned panes, graph nodes, and standard command buttons use tonal separation and borders. Transient toolkit/platform surfaces retain their own behavior."
+      }
+    ],
+    "motion": [
+      {
+        "name": "trace-speed-default",
+        "value": "4 steps/s",
+        "purpose": "Default deliberate replay rate; one recorded operation approximately every 250ms."
+      },
+      {
+        "name": "trace-speed-options",
+        "value": "1, 2, 4, 8 steps/s",
+        "purpose": "User-controlled playback speeds; no decorative entrance animation is defined."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "inspector-tabs",
+        "value": "1200px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary command",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Native filled command used by Compile and Replay; the neutral pair follows appearance.",
+      "html": "<button class=\"ds-primary\" type=\"button\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" aria-hidden=\"true\"><rect x=\"5\" y=\"5\" width=\"14\" height=\"14\" rx=\"2\"/><rect x=\"9\" y=\"9\" width=\"6\" height=\"6\"/><path d=\"M9 1v4m6-4v4M9 19v4m6-4v4M1 9h4m-4 6h4m14-6h4m-4 6h4\"/></svg>Compile</button>",
+      "css": ".ds-primary{display:inline-flex;align-items:center;justify-content:center;gap:4px;height:24px;padding:0 8px;border:1px solid #171717;border-radius:6px;background:#171717;color:#fafafa;font-size:14px;font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;}.ds-primary:hover{background:#262626;border-color:#262626}.ds-primary:active{background:#0a0a0a;border-color:#0a0a0a}.ds-primary:focus-visible{outline:3px solid rgb(163 163 163 / 50%);outline-offset:1px;}.ds-primary:disabled{background:rgb(23 23 23 / 15%);border-color:rgb(23 23 23 / 15%);color:rgb(115 115 115 / 50%)}@media(prefers-color-scheme:dark){.ds-primary{background:#fafafa;border-color:#fafafa;color:#171717}.ds-primary:hover{background:#f5f5f5;border-color:#f5f5f5}.ds-primary:active{background:#e5e5e5;border-color:#e5e5e5}.ds-primary:focus-visible{outline-color:rgb(115 115 115 / 50%);}.ds-primary:disabled{background:rgb(250 250 250 / 15%);border-color:rgb(250 250 250 / 15%);color:rgb(163 163 163 / 50%)}}"
+    },
+    {
+      "name": "Ghost command",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "Quiet toolbar and secondary command with native hover, pressed, focus, and disabled cues.",
+      "html": "<button class=\"ds-ghost\" type=\"button\">Examples<svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" aria-hidden=\"true\"><path d=\"m6 9 6 6 6-6\"/></svg></button>",
+      "css": ".ds-ghost{display:inline-flex;align-items:center;justify-content:center;gap:4px;height:24px;padding:0 8px;border:1px solid transparent;border-radius:6px;background:transparent;color:#171717;font-size:14px;font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;}.ds-ghost:hover{background:#e5e5e5}.ds-ghost:active{background:#d4d4d4}.ds-ghost:focus-visible{outline:3px solid rgb(163 163 163 / 50%);outline-offset:1px;}.ds-ghost:disabled{color:rgb(115 115 115 / 50%);background:transparent}@media(prefers-color-scheme:dark){.ds-ghost{color:#fafafa}.ds-ghost:hover{background:#292929}.ds-ghost:active{background:#212121}.ds-ghost:focus-visible{outline-color:rgb(115 115 115 / 50%);}.ds-ghost:disabled{color:rgb(163 163 163 / 50%)}}"
+    },
+    {
+      "name": "Find operation or artifact",
+      "kind": "input",
+      "refersTo": "find-input",
+      "description": "The compact trace filter input; the toolkit owns its input surface and focus treatment.",
+      "html": "<input class=\"ds-find\" type=\"search\" aria-label=\"Find an operation or artifact\" placeholder=\"Find an operation or artifact…\"/>",
+      "css": ".ds-find{width:240px;height:28px;padding:2px 8px;border:1px solid #e5e5e5;border-radius:6px;background:#fff;color:#0a0a0a;font-size:14px;font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;}.ds-find::placeholder{color:#737373}.ds-find:hover{border-color:#e5e5e5}.ds-find:focus-visible{border-color:#a3a3a3;outline:3px solid rgb(163 163 163 / 50%);outline-offset:1px;}@media(prefers-color-scheme:dark){.ds-find{background:color-mix(in oklab,#2f2f2f 70%,transparent);border-color:#2f2f2f;color:#fafafa}.ds-find::placeholder{color:#a3a3a3}.ds-find:focus-visible{border-color:#737373;outline-color:rgb(115 115 115 / 50%);}}"
+    },
+    {
+      "name": "Phase navigation",
+      "kind": "nav",
+      "refersTo": "phase-tab",
+      "description": "The seven equal-width native pipeline steps with Parser active. Browser buttons illustrate the native rail; they do not implement compiler navigation.",
+      "html": "<nav class=\"ds-phase-rail\" aria-label=\"Compiler phases\"><button type=\"button\" class=\"ds-phase ds-phase-lexer\"><span class=\"ds-phase-index\">1</span>Lexer</button><button type=\"button\" class=\"ds-phase ds-phase-parser\" aria-current=\"step\"><span class=\"ds-phase-index\">2</span>Parser</button><button type=\"button\" class=\"ds-phase ds-phase-semantic\"><span class=\"ds-phase-index\">3</span>Semantic</button><button type=\"button\" class=\"ds-phase ds-phase-ir\"><span class=\"ds-phase-index\">4</span>IR</button><button type=\"button\" class=\"ds-phase ds-phase-optimize\"><span class=\"ds-phase-index\">5</span>Optimize</button><button type=\"button\" class=\"ds-phase ds-phase-arm64\"><span class=\"ds-phase-index\">6</span>ARM64</button><button type=\"button\" class=\"ds-phase ds-phase-build\"><span class=\"ds-phase-index\">7</span>Build</button></nav>",
+      "css": ".ds-phase-rail{display:flex;gap:4px;align-items:center;height:48px;padding:0 12px;background:#fff;border-bottom:1px solid #d8dee8}.ds-phase{display:flex;flex:1;align-items:center;justify-content:center;gap:8px;height:34px;padding:0 8px;border:1px solid transparent;border-radius:6px;background:#fff;color:#202d3f;font-size:12px;font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;}.ds-phase-index{font-family:Menlo,monospace;font-size:10px;color:#5c6b7f}.ds-phase:hover,.ds-phase:focus-visible{outline:none;background:rgb(39 95 180 / 8%)}.ds-phase[aria-current]{background:rgb(113 68 163 / 10%);border-color:rgb(113 68 163 / 45%);color:#7144a3;font-weight:600}.ds-phase[aria-current] .ds-phase-index{color:#7144a3}.ds-phase-parser:hover,.ds-phase-parser:focus-visible{background:rgb(113 68 163 / 8%)}.ds-phase-semantic:hover,.ds-phase-semantic:focus-visible,.ds-phase-arm64:hover,.ds-phase-arm64:focus-visible{background:rgb(20 106 80 / 8%)}.ds-phase-optimize:hover,.ds-phase-optimize:focus-visible{background:rgb(142 90 18 / 8%)}@media(prefers-color-scheme:dark){.ds-phase-rail{background:#1b222c;border-color:#343f4e}.ds-phase{background:#1b222c;color:#e3e9f2}.ds-phase-index{color:#a0aebe}.ds-phase:hover,.ds-phase:focus-visible{background:rgb(134 178 255 / 8%)}.ds-phase[aria-current]{background:rgb(200 173 241 / 10%);border-color:rgb(200 173 241 / 45%);color:#c8adf1}.ds-phase[aria-current] .ds-phase-index{color:#c8adf1}.ds-phase-parser:hover,.ds-phase-parser:focus-visible{background:rgb(200 173 241 / 8%)}.ds-phase-semantic:hover,.ds-phase-semantic:focus-visible,.ds-phase-arm64:hover,.ds-phase-arm64:focus-visible{background:rgb(131 215 186 / 8%)}.ds-phase-optimize:hover,.ds-phase-optimize:focus-visible{background:rgb(237 197 131 / 8%)}}"
+    },
+    {
+      "name": "Active phase step",
+      "kind": "chip",
+      "refersTo": "phase-tab",
+      "description": "The recurring selected phase primitive with ordinal, text, semantic fill, and outline.",
+      "html": "<button class=\"ds-phase-chip\" type=\"button\" aria-pressed=\"true\"><span class=\"ds-phase-chip-index\">2</span>Parser</button>",
+      "css": ".ds-phase-chip{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:34px;padding:0 8px;border:1px solid rgb(113 68 163 / 45%);border-radius:6px;background:rgb(113 68 163 / 10%);color:#7144a3;font-size:12px;font-weight:600;font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;}.ds-phase-chip-index{font-family:Menlo,monospace;font-size:10px}.ds-phase-chip:hover,.ds-phase-chip:focus-visible{outline:none;background:rgb(113 68 163 / 8%)}@media(prefers-color-scheme:dark){.ds-phase-chip{background:rgb(200 173 241 / 10%);border-color:rgb(200 173 241 / 45%);color:#c8adf1}.ds-phase-chip:hover,.ds-phase-chip:focus-visible{background:rgb(200 173 241 / 8%)}}"
+    },
+    {
+      "name": "Syntax artifact node",
+      "kind": "custom",
+      "refersTo": "graph-node",
+      "description": "A selected syntax-tree artifact at 100% reading scale. Its dimensions are tree geometry, not global card tokens.",
+      "html": "<button class=\"ds-node\" type=\"button\" aria-pressed=\"true\"><span class=\"ds-node-label\">Program</span><span class=\"ds-node-detail\">ast.8</span></button>",
+      "css": ".ds-node{display:flex;flex-direction:column;justify-content:center;gap:4px;width:136px;height:54px;padding:0 10px;overflow:hidden;border:1px solid #d8dee8;border-radius:6px;background:#fff;color:#202d3f;text-align:left}.ds-node-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:Menlo,monospace;font-size:14px;line-height:1.2}.ds-node-detail{font-size:12px;line-height:1.2;color:#5c6b7f;font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;}.ds-node:hover{border-color:#7144a3}.ds-node[aria-pressed=true],.ds-node:focus-visible{outline:none;border-color:#7144a3;background:color-mix(in srgb,#7144a3 12%,#fff)}.ds-node[aria-pressed=true] .ds-node-label{color:#7144a3}@media(prefers-color-scheme:dark){.ds-node{background:#1b222c;color:#e3e9f2;border-color:#343f4e}.ds-node-detail{color:#a0aebe}.ds-node:hover{border-color:#c8adf1}.ds-node[aria-pressed=true],.ds-node:focus-visible{border-color:#c8adf1;background:color-mix(in srgb,#c8adf1 12%,#1b222c)}.ds-node[aria-pressed=true] .ds-node-label{color:#c8adf1}}"
+    },
+    {
+      "name": "Current trace event",
+      "kind": "custom",
+      "refersTo": "trace-row",
+      "description": "A compact aligned event row showing the current recorded compiler operation.",
+      "html": "<button class=\"ds-trace\" type=\"button\" aria-pressed=\"true\"><span class=\"ds-trace-index\">0113</span><span class=\"ds-trace-phase\">Parser</span><span class=\"ds-trace-operation\">Construct node</span><span class=\"ds-trace-explanation\">Attach Program to the syntax tree</span></button>",
+      "css": ".ds-trace{display:flex;align-items:center;gap:12px;width:100%;height:27px;padding:0 12px;border:0;border-bottom:1px solid rgb(216 222 232 / 35%);background:#f8fafc;color:#202d3f;text-align:left;font-size:11px;font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;}.ds-trace-index{width:48px;flex:none;font-family:Menlo,monospace;font-size:10px;color:#5c6b7f}.ds-trace-phase{width:70px;flex:none;font-size:10px;color:#7144a3}.ds-trace-operation{width:176px;flex:none}.ds-trace-explanation{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:#5c6b7f}.ds-trace[aria-pressed=true],.ds-trace:focus-visible{outline:none;background:color-mix(in srgb,#275fb4 10%,#f8fafc)}.ds-trace:hover{background:color-mix(in srgb,#275fb4 6%,#f8fafc)}@media(prefers-color-scheme:dark){.ds-trace{background:#10151c;color:#e3e9f2;border-color:rgb(52 63 78 / 35%)}.ds-trace-index,.ds-trace-explanation{color:#a0aebe}.ds-trace-phase{color:#c8adf1}.ds-trace[aria-pressed=true],.ds-trace:focus-visible{background:color-mix(in srgb,#86b2ff 10%,#10151c)}.ds-trace:hover{background:color-mix(in srgb,#86b2ff 6%,#10151c)}}"
+    },
+    {
+      "name": "Source provenance snippet",
+      "kind": "card",
+      "refersTo": "source-provenance",
+      "description": "The inspector's inset source evidence. This is a source-context container, not a floating dashboard card.",
+      "html": "<div class=\"ds-provenance\"><div class=\"ds-provenance-heading\">Source location</div><div class=\"ds-provenance-location\">1:1 · 0..76</div><pre class=\"ds-provenance-source\">// Follow 3 × 4 becoming a constant\nlet answer = 2 + 3 * 4;\nprint(answer);</pre></div>",
+      "css": ".ds-provenance{display:flex;flex-direction:column;gap:8px;color:#202d3f;font-size:11px;font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;}.ds-provenance-heading{color:#5c6b7f}.ds-provenance-location{font-family:Menlo,monospace}.ds-provenance-source{margin:0;padding:8px;border:1px solid #d8dee8;border-radius:6px;background:#f8fafc;font-family:Menlo,monospace;font-size:11px;white-space:pre-wrap}@media(prefers-color-scheme:dark){.ds-provenance{color:#e3e9f2}.ds-provenance-heading{color:#a0aebe}.ds-provenance-source{background:#10151c;border-color:#343f4e}}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Native Compiler Workbench",
+    "overview": "RustPiler is a precise, compact macOS developer tool. Its visual center is the compiler representation: cool neutral chrome frames code, connected artifacts, and factual explanations. System sans-serif controls and Menlo technical text keep the workspace familiar and readable.\n\nThe implemented world follows the confirmed native debugger workspace direction. Source, diagram, inspector, and trace share selection and source provenance; semantic color marks a compiler phase or a meaningful state. The app follows system light or dark appearance and also offers an explicit appearance switch. Motion comes from deliberate replay, with no custom entrance animation or raster decoration.",
+    "keyCharacteristics": [
+      "Dense, resizable native panes with persistent compilation and replay controls.",
+      "Cool neutral surfaces, thin functional dividers, and restrained semantic color.",
+      "System sans-serif UI paired with Menlo source, artifact labels, and identifiers.",
+      "Readable phase views, deliberate overview zoom, and a direct route back to a selected artifact.",
+      "Linked source provenance expressed through text, selection, and color together."
+    ],
+    "rules": [
+      {
+        "name": "The Semantic Color Rule",
+        "body": "Use blue for navigation and provenance, violet for parsing, green for semantic and code-generation state, amber for transformations or work in progress, and red for diagnostics. Keep the main command fills neutral.",
+        "section": "colors"
+      },
+      {
+        "name": "The Technical Type Rule",
+        "body": "Use Menlo for source, artifact labels, identifiers, generated instructions, and output. Use system sans-serif for commands and explanations.",
+        "section": "typography"
+      },
+      {
+        "name": "The Readable Phase Rule",
+        "body": "A phase change fits no smaller than 75%. Only explicit Fit overview may descend to 15%; Focus selection returns to 100%.",
+        "section": "typography"
+      },
+      {
+        "name": "The Tonal Separation Rule",
+        "body": "Separate persistent workspace regions with surface tone and one-pixel dividers. Keep custom pane and graph shadows absent.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do preserve the semantic mapping across light and dark appearances, including the distinct source syntax and provenance colors.",
+      "Do use the compact spacing rhythm for chrome and keep pane dimensions and graph layout measurements scoped to their components.",
+      "Do connect artifact selection to readable identifiers, source location, and an explanation in the inspector.",
+      "Do retain the 75% phase-fit floor, readable label floors, explicit overview control, and 100% Focus selection behavior.",
+      "Do use Diagram/Inspector tabs below the established width threshold and preserve the editor, replay controls, and event panel.",
+      "Do describe unavailable, compiling, running, edited, empty, and error states with visible text alongside color."
+    ],
+    "donts": [
+      "Don't turn the semantic phase colors into decorative page fills or recolor Compile and Replay as phase accents.",
+      "Don't apply the tree node dimensions or pane sizes as a universal card or spacing scale.",
+      "Don't shrink a normal phase view to make the entire diagram fit when doing so breaks the readable camera floor.",
+      "Don't introduce decorative motion, raster illustrations, or a web dashboard shell into this native developer-tool world.",
+      "Don't treat runtime Run/Stop and output as native debugger stepping, or present documentation preview markup as production UI code."
+    ]
+  }
+}

@@ -1,0 +1,30 @@
+[workspace]
+members = ["crates/compiler-core", "crates/compiler-app"]
+default-members = ["crates/compiler-app"]
+resolver = "2"
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+
+[workspace.dependencies]
+compiler-core = { path = "crates/compiler-core" }
+anyhow = "1"
+thiserror = "2"
+tempfile = "3"
+gpui-kit = { version = "=0.9.0" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+
+[profile.dev]
+debug = "limited"
+
+[profile.release]
+strip = "symbols"
+

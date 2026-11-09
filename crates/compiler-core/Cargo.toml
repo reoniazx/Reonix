@@ -1,0 +1,15 @@
+[package]
+name = "compiler-core"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "A traced Mini language compiler with an Apple ARM64 backend"
+
+[dependencies]
+thiserror.workspace = true
+im = "15.1"
+
+[lints]
+workspace = true
+
