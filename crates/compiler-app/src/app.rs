@@ -1,6 +1,7 @@
 use crate::{
     diagram::{DetailMode, Diagram},
     native::{self, NativeArtifact, StopReason, Stream},
+    project::{self, Project, RowKind},
     rust::{self, Language},
     rust_pipeline,
 };
@@ -42,6 +43,14 @@ actions!(
         TogglePlayback,
         Reset,
         Open,
+        OpenProject,
+        ToggleExplorer,
+        RefreshProject,
+        ExplorerNext,
+        ExplorerPrevious,
+        ExplorerOpen,
+        ExplorerExpand,
+        ExplorerCollapse,
         Save,
         SaveAs,
         ToggleInspector,
@@ -66,6 +75,9 @@ pub enum SaveMode {
     As,
 }
 enum Message {
+    Inspected(u64, Result<String, String>),
+    Profiled(u64, Result<crate::profile::Report, String>),
+    Analyzed(u64, crate::analysis::Report),
     RustCompiled(u64, Result<Box<rust::Compilation>, String>),
     Formatted(u64, Result<String, String>),
     Compiled(u64, Box<CompilationReport>),
@@ -73,6 +85,7 @@ enum Message {
     Output(u64, Stream, String),
     Finished(u64, Result<native::Captured, String>),
     Opened(u64, PathBuf, Result<String, String>),
+    DirectoryLoaded(u64, PathBuf, Result<Vec<project::Entry>, String>),
     Saved(u64, String, PathBuf, Result<(), String>),
 }
 
@@ -85,12 +98,24 @@ pub struct ConsoleLine {
 pub struct Workbench {
     pub editor: Entity<EditorState>,
     pub search: Entity<InputState>,
+    pub analysis_search: Entity<InputState>,
     pub rust_output: Entity<EditorState>,
+    pub inspection: Option<&'static str>,
     pub slider: Entity<SliderState>,
     pub focus: FocusHandle,
     pub source: String,
     pub saved_source: String,
     pub path: Option<PathBuf>,
+    pub project: Option<Project>,
+    project_document: Option<u64>,
+    pub analysis: crate::analysis::Browser,
+    open_line: Option<(u64, usize)>,
+    pub project_generation: u64,
+    pub explorer_visible: bool,
+    pub explorer_focus: FocusHandle,
+    pub explorer_cursor: Option<PathBuf>,
+    pub explorer_scroll: UniformListScrollHandle,
+    open_request: u64,
     pub example: usize,
     pub language: Language,
     pub rust_report: Option<rust::Compilation>,
@@ -105,6 +130,8 @@ pub struct Workbench {
     pub diagram: Diagram,
     pub mode: DetailMode,
     pub text_view: bool,
+    pub cycles_view: bool,
+    pub cost_order: bool,
     pub inspector: bool,
     pub narrow_inspector: bool,
     pub zoom: f32,
@@ -118,6 +145,7 @@ pub struct Workbench {
     pub optimizing: bool,
     pub compiling: bool,
     pub running: bool,
+    pub profiler: crate::profile::View,
     pub native: Option<Arc<NativeArtifact>>,
     pub build_log: String,
     pub stdout: String,
@@ -195,12 +223,26 @@ impl Workbench {
         let mut this = Self {
             editor,
             rust_output,
+            inspection: None,
             search,
+            analysis_search: cx.new(|cx| {
+                InputState::new(window, cx).placeholder("File, function, variable or finding…")
+            }),
             slider,
             focus: cx.focus_handle(),
             source: initial_source.into(),
             saved_source: initial_source.into(),
             path: None,
+            project: None,
+            project_document: None,
+            analysis: Default::default(),
+            open_line: None,
+            project_generation: 0,
+            explorer_visible: false,
+            explorer_focus: cx.focus_handle(),
+            explorer_cursor: None,
+            explorer_scroll: UniformListScrollHandle::new(),
+            open_request: 0,
             example: 1,
             language,
             rust_report: None,
@@ -215,6 +257,8 @@ impl Workbench {
             diagram: Diagram::default(),
             mode: DetailMode::Main,
             text_view: false,
+            cycles_view: true,
+            cost_order: false,
             inspector: true,
             narrow_inspector: false,
             zoom: 1.,
@@ -228,6 +272,7 @@ impl Workbench {
             optimizing: true,
             compiling: false,
             running: false,
+            profiler: Default::default(),
             native: None,
             build_log: String::new(),
             stdout: String::new(),
@@ -271,6 +316,17 @@ impl Workbench {
                             .and_then(|p| p.file_name())
                             .map_or(this.language.untitled().into(), |s| s.to_string_lossy())
                     ));
+                }
+            },
+        ));
+        this.subscriptions.push(cx.subscribe_in(
+            &this.analysis_search,
+            window,
+            |this, search, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.analysis.query = search.read(cx).value().to_string();
+                    this.analysis.filter();
+                    cx.notify();
                 }
             },
         ));
@@ -344,7 +400,10 @@ impl Workbench {
             .is_some_and(|r| r.trace.events.iter().any(|e| e.phase == phase))
     }
     fn invalidate(&mut self, cx: &mut Context<Self>) {
+        self.inspection = None;
+        self.profiler = Default::default();
         self.generation += 1;
+        self.open_request += 1;
         self.cancellation.cancel();
         self.run_cancellation.cancel();
         self.compiling = false;
@@ -366,7 +425,9 @@ impl Workbench {
         self.stderr.clear();
         self.console.clear();
         self.build_log.clear();
-        self.status = if self.language == Language::Rust {
+        self.status = if !self.language.compilable() {
+            "Edited · ⌘S save"
+        } else if self.language == Language::Rust {
             "Edited · ⌘B build or ⌘R build and run"
         } else {
             "Edited · compile to refresh the trace"
@@ -377,7 +438,7 @@ impl Workbench {
     fn configure_language(&mut self, cx: &mut Context<Self>) {
         let rust = self.language == Language::Rust;
         self.editor.update(cx, |state, cx| {
-            state.set_highlighter(if rust { "rust" } else { "mini" }, cx);
+            state.set_highlighter(self.language.highlighter(), cx);
             state.lsp_mut().completion_provider = if rust {
                 Some(Rc::new(rust::Completions))
             } else {
@@ -386,7 +447,7 @@ impl Workbench {
         });
     }
     pub fn color_source(&mut self, cx: &mut Context<Self>) {
-        if self.language == Language::Rust {
+        if self.language != Language::Mini {
             self.syntax.clear(cx);
             return;
         }
@@ -429,7 +490,67 @@ impl Workbench {
         }
         self.syntax.set(decorations, cx);
     }
+    pub fn external_target(&self) -> Option<(crate::dialect::Dialect, PathBuf)> {
+        let Language::Other(d) = self.language else {
+            return None;
+        };
+        let path = self.path.as_ref()?;
+        d.runnable(path).then(|| (d, path.clone()))
+    }
+
+    pub fn inspect_file(&mut self, artifact: bool, cx: &mut Context<Self>) {
+        let Language::Other(d) = self.language else {
+            return;
+        };
+        if self.running {
+            return;
+        }
+        if artifact && self.dirty() {
+            self.status = "Save changes before requesting compiler output".into();
+            cx.notify();
+            return;
+        }
+        self.cancellation.cancel();
+        self.cancellation = Cancellation::default();
+        self.generation += 1;
+        let token = self.cancellation.clone();
+        let generation = self.generation;
+        let sender = self.sender.clone();
+        let source = self.source.clone();
+        let path = self.path.clone();
+        let optimized = self.optimizing;
+        self.compiling = true;
+        self.inspection = if artifact {
+            d.artifact()
+        } else {
+            Some("Syntax tree")
+        };
+        self.status = format!("Inspecting {}…", d.name());
+        thread::spawn(move || {
+            let result = if artifact {
+                path.ok_or_else(|| anyhow::anyhow!("Save your source first"))
+                    .and_then(|path| d.inspect(&path, optimized, &token))
+            } else {
+                crate::external::syntax(d, &source, &token)
+            };
+            let _ = sender.send(Message::Inspected(
+                generation,
+                result.map_err(|e| format!("{e:#}")),
+            ));
+        });
+        cx.notify();
+    }
     pub fn start_compile(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.language, Language::Other(_)) {
+            self.inspect_file(false, cx);
+            return;
+        }
+        if !self.language.compilable() {
+            self.status = "Open a .rs or .mini file to compile".into();
+            cx.notify();
+            return;
+        }
+        self.profiler = Default::default();
         self.cancellation.cancel();
         self.run_cancellation.cancel();
         self.generation += 1;
@@ -506,10 +627,29 @@ impl Workbench {
         let mut changed = false;
         while let Ok(message) = self.receiver.try_recv() {
             match message {
+                Message::Inspected(generation, result)
+                    if generation == self.generation && !self.cancellation.is_cancelled() =>
+                {
+                    self.compiling = false;
+                    self.status = if result.is_ok() {
+                        format!(
+                            "{} · {}",
+                            self.language.name(),
+                            self.inspection.unwrap_or("Ready")
+                        )
+                    } else {
+                        "Inspection failed".into()
+                    };
+                    self.rust_output.update(cx, |state, cx| {
+                        state.set_value(result.unwrap_or_else(|e| e), window, cx)
+                    });
+                    changed = true;
+                }
                 Message::RustCompiled(generation, result) if generation == self.generation => {
                     self.compiling = false;
                     if self.cancellation.is_cancelled() {
                         self.run_after_build = false;
+                        self.inspection = None;
                         self.status = "Compilation stopped".into();
                         changed = true;
                         continue;
@@ -616,6 +756,7 @@ impl Workbench {
                     self.compiling = succeeded;
                     if self.cancellation.is_cancelled() {
                         self.compiling = false;
+                        self.inspection = None;
                         self.status = "Compilation stopped".into();
                     }
                     if !succeeded {
@@ -657,6 +798,7 @@ impl Workbench {
                     self.compiling = false;
                     if self.cancellation.is_cancelled() {
                         self.native = None;
+                        self.inspection = None;
                         self.status = "Compilation stopped".into();
                         changed = true;
                         continue;
@@ -707,6 +849,24 @@ impl Workbench {
                     self.append_console(stream, &text);
                     changed = true;
                 }
+                Message::Profiled(generation, result) if generation == self.generation => {
+                    self.running = false;
+                    self.profiler.active = None;
+                    self.status = if self.run_cancellation.is_cancelled() {
+                        "Profile stopped"
+                    } else if result.is_ok() {
+                        "Profile ready"
+                    } else {
+                        "Profile failed"
+                    }
+                    .into();
+                    self.profiler.result = Some(if self.run_cancellation.is_cancelled() {
+                        Err("Capture stopped".into())
+                    } else {
+                        result
+                    });
+                    changed = true;
+                }
                 Message::Finished(generation, result) if generation == self.generation => {
                     self.running = false;
                     self.status = match result {
@@ -724,21 +884,49 @@ impl Workbench {
                             ),
                         },
                         Err(message) => {
+                            self.append_console(Stream::Stderr, &message);
                             self.stderr.push_str(&message);
                             "Could not run executable".into()
                         }
                     };
                     changed = true;
                 }
-                Message::Opened(generation, path, result) if generation == self.generation => {
+                Message::Analyzed(generation, report) if generation == self.project_generation => {
+                    self.analysis.running = false;
+                    self.analysis.issues = report.scopes.is_empty() && !report.issues.is_empty();
+                    self.analysis.query = self.analysis_search.read(cx).value().to_string();
+                    self.analysis.report = Some(report);
+                    self.analysis.sort();
+                    changed = true;
+                }
+                Message::Opened(request, path, result) if request == self.open_request => {
                     match result {
                         Ok(source) => {
                             self.replace_source(source, Some(path), window, cx);
-                            self.start_compile(cx);
+                            if let Some((id, line)) = self.open_line.take()
+                                && id == request
+                            {
+                                self.select_line(line, window, cx);
+                            }
+                            if self.cargo_root().is_some() {
+                                self.status = "Cargo project · ⌘R runs the saved project".into();
+                            } else if self.language != Language::Text {
+                                self.start_compile(cx);
+                            } else {
+                                self.status = "Text file opened · ⌘S save".into();
+                            }
                         }
                         Err(message) => {
                             self.status = format!("Could not open file: {message}");
                         }
+                    }
+                    changed = true;
+                }
+                Message::DirectoryLoaded(generation, path, result)
+                    if generation == self.project_generation =>
+                {
+                    if let Some(project) = &mut self.project {
+                        project.loaded(path, result);
                     }
                     changed = true;
                 }
@@ -747,9 +935,16 @@ impl Workbench {
                 {
                     match result {
                         Ok(()) => {
+                            let in_project = self
+                                .project
+                                .as_ref()
+                                .is_some_and(|project| path.starts_with(&project.root));
                             self.path = Some(path);
                             self.saved_source = source;
                             self.status = "Source saved".into();
+                            if in_project {
+                                self.refresh_project(cx);
+                            }
                         }
                         Err(message) => self.status = format!("Could not save: {message}"),
                     };
@@ -1027,11 +1222,119 @@ impl Workbench {
         self.last_step = Instant::now();
         cx.notify();
     }
+    pub fn cargo_root(&self) -> Option<&std::path::Path> {
+        let project = self.project.as_ref()?;
+        if !project.cargo || matches!(self.language, Language::Mini | Language::Other(_)) {
+            return None;
+        }
+        match &self.path {
+            Some(path) if path.starts_with(&project.root) => Some(&project.root),
+            None if self.project_document == Some(self.document_id) && !self.dirty() => {
+                Some(&project.root)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn profile_program(&mut self, mode: crate::profile::Mode, cx: &mut Context<Self>) {
+        let root = self.cargo_root().map(std::path::Path::to_owned);
+        let external = self.external_target();
+        if self.running
+            || self.compiling
+            || ((root.is_some() || external.is_some()) && self.dirty())
+            || (root.is_none() && self.native.is_none() && external.is_none())
+        {
+            return;
+        }
+        let artifact = self.native.clone();
+        self.run_cancellation = Cancellation::default();
+        let token = self.run_cancellation.clone();
+        let sender = self.sender.clone();
+        let generation = self.generation;
+        self.playing = false;
+        self.running = true;
+        self.console.clear();
+        self.stdout.clear();
+        self.stderr.clear();
+        self.bottom = BottomTab::Output;
+        let release = if external.is_some() {
+            self.optimizing
+        } else {
+            self.profiler.release
+        };
+        self.profiler = crate::profile::View {
+            release,
+            visible: true,
+            active: Some(mode),
+            ..Default::default()
+        };
+        self.status = "Profiling…".into();
+        thread::spawn(move || {
+            let result = crate::profile::capture(
+                mode,
+                release,
+                root.as_deref(),
+                artifact.as_ref().map(|a| a.executable.as_path()),
+                external.as_ref().map(|(d, path)| (*d, path.as_path())),
+                &token,
+                |stream, text| {
+                    let _ = sender.send(Message::Output(generation, stream, text.into()));
+                },
+            )
+            .map_err(|e| format!("{e:#}"));
+            let _ = sender.send(Message::Profiled(generation, result));
+        });
+        cx.notify();
+    }
     pub fn run_program(&mut self, cx: &mut Context<Self>) {
         if self.running {
             return;
         }
-        let Some(artifact) = self.native.clone() else {
+        self.profiler.visible = false;
+        if let Some((d, path)) = self.external_target() {
+            if self.dirty() {
+                self.status = "Save edits with ⌘S before running".into();
+                cx.notify();
+                return;
+            }
+            if self.compiling {
+                return;
+            }
+            self.running = true;
+            self.stdout.clear();
+            self.stderr.clear();
+            self.console.clear();
+            self.bottom = BottomTab::Output;
+            self.status = format!("Running {}…", d.name());
+            self.run_cancellation = Cancellation::default();
+            let token = self.run_cancellation.clone();
+            let generation = self.generation;
+            let sender = self.sender.clone();
+            let optimized = self.optimizing;
+            thread::spawn(move || {
+                let result = (|| -> anyhow::Result<_> {
+                    let dir = tempfile::tempdir()?;
+                    let mut cmd = d.prepare(&path, dir.path(), optimized, &token)?;
+                    anyhow::ensure!(!token.is_cancelled(), "Stopped");
+                    native::execute(&mut cmd, &token, Duration::from_secs(10), |stream, text| {
+                        let _ = sender.send(Message::Output(generation, stream, text.into()));
+                    })
+                })()
+                .map_err(|e| format!("{e:#}"));
+                let _ = sender.send(Message::Finished(generation, result));
+            });
+            cx.notify();
+            return;
+        }
+        let root = self.cargo_root().map(std::path::Path::to_owned);
+        if root.is_some() {
+            if self.dirty() {
+                self.status = "Save changes with ⌘S before running Cargo".into();
+                cx.notify();
+                return;
+            }
+            self.invalidate(cx);
+        } else if self.native.is_none() {
             if self.language == Language::Rust {
                 if !self.compiling {
                     self.start_compile(cx);
@@ -1042,26 +1345,41 @@ impl Workbench {
                 cx.notify();
             }
             return;
-        };
+        }
+        let artifact = self.native.clone();
         self.stdout.clear();
         self.stderr.clear();
         self.console.clear();
         self.bottom = BottomTab::Output;
         self.running = true;
-        self.status = "Running native executable…".into();
+        self.status = if let Some(root) = &root {
+            format!("cargo run · {}", root.display())
+        } else {
+            "Running native executable…".into()
+        };
         self.run_cancellation = Cancellation::default();
         let token = self.run_cancellation.clone();
         let sender = self.sender.clone();
         let generation = self.generation;
         thread::spawn(move || {
-            let result = native::execute(
-                &mut std::process::Command::new(&artifact.executable),
-                &token,
-                Duration::from_secs(10),
-                |stream, text| {
-                    let _ = sender.send(Message::Output(generation, stream, text.into()));
-                },
-            )
+            let (mut command, timeout) = if let Some(root) = root {
+                let mut command = std::process::Command::new(rust::tool("cargo"));
+                command
+                    .current_dir(&root)
+                    .arg("run")
+                    .arg("--manifest-path")
+                    .arg(root.join("Cargo.toml"));
+                (command, Duration::MAX)
+            } else {
+                let binary = &artifact
+                    .as_ref()
+                    .expect("checked native artifact")
+                    .executable;
+                (std::process::Command::new(binary), Duration::from_secs(10))
+            };
+            let result = native::execute(&mut command, &token, timeout, |stream, text| {
+                let _ = sender.send(Message::Output(generation, stream, text.into()));
+            })
             .map_err(|e| format!("{e:#}"));
             let _ = sender.send(Message::Finished(generation, result));
         });
@@ -1073,6 +1391,7 @@ impl Workbench {
         if self.compiling {
             self.cancellation.cancel();
             self.compiling = false;
+            self.inspection = None;
             self.status = "Compilation stopped".into();
         }
         self.playing = false;
@@ -1148,7 +1467,7 @@ impl Workbench {
         cx.notify();
     }
     pub fn toggle_inspector(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if window.viewport_size().width < px(1200.) {
+        if window.viewport_size().width < px(if self.explorer_visible { 1420. } else { 1200. }) {
             self.narrow_inspector = !self.narrow_inspector;
         } else {
             self.inspector = !self.inspector;
@@ -1163,18 +1482,12 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         self.invalidate(cx);
+        self.analysis.visible = false;
         self.document_id += 1;
         self.source = source.clone();
         self.saved_source = source.clone();
         if let Some(path) = &path {
-            self.language = if path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
-            {
-                Language::Rust
-            } else {
-                Language::Mini
-            };
+            self.language = Language::from_path(path);
         }
         self.path = path;
         self.configure_language(cx);
@@ -1224,7 +1537,256 @@ impl Workbench {
         self.start_compile(cx);
     }
     pub fn open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_picker(window, cx);
+    }
+    pub fn open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open project folder".into()),
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            if let Ok(Ok(Some(paths))) = answer.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = view.update_in(cx, |this, window, cx| {
+                    this.set_project(path, cx);
+                    window.focus(&this.explorer_focus, cx);
+                });
+            }
+        })
+        .detach();
+    }
+    fn set_project(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.analysis.cancel.cancel();
+        self.analysis = Default::default();
+        self.project_generation += 1;
+        if self.profiler.active.is_some() {
+            self.run_cancellation.cancel();
+            self.generation += 1;
+            self.running = false;
+        }
+        self.profiler = Default::default();
+        self.project_document = Some(self.document_id);
+        self.project = Some(Project::new(path.clone()));
+        self.explorer_visible = true;
+        self.explorer_cursor = Some(path.clone());
+        self.explorer_scroll = UniformListScrollHandle::new();
+        self.load_directory(path);
+        cx.notify();
+    }
+    fn load_directory(&self, path: PathBuf) {
+        let generation = self.project_generation;
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let result = project::read_directory(&path).map_err(|error| error.to_string());
+            let _ = sender.send(Message::DirectoryLoaded(generation, path, result));
+        });
+    }
+    pub fn refresh_project(&mut self, cx: &mut Context<Self>) {
+        if let Some(project) = &mut self.project {
+            self.analysis.cancel.cancel();
+            let previous = self
+                .analysis
+                .report
+                .take()
+                .map(|r| r.languages)
+                .or_else(|| self.analysis.previous.take());
+            self.analysis = crate::analysis::Browser {
+                previous,
+                ..Default::default()
+            };
+            self.project_generation += 1;
+            for path in project.refresh() {
+                self.load_directory(path);
+            }
+            cx.notify();
+        }
+    }
+    pub fn toggle_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.explorer_visible = !self.explorer_visible;
+        if self.explorer_visible {
+            window.focus(&self.explorer_focus, cx);
+        } else {
+            self.editor.update(cx, |state, cx| state.focus(window, cx));
+        }
+        cx.notify();
+    }
+    pub fn activate_project_row(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self
+            .project
+            .as_ref()
+            .and_then(|project| project.rows.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        if matches!(row.kind, RowKind::Notice(_)) {
+            return;
+        }
+        self.explorer_cursor = Some(row.path.clone());
+        window.focus(&self.explorer_focus, cx);
+        match row.kind {
+            RowKind::Directory { .. } => {
+                if self
+                    .project
+                    .as_mut()
+                    .is_some_and(|project| project.toggle(&row.path))
+                {
+                    self.load_directory(row.path);
+                }
+            }
+            RowKind::File => self.open_path(row.path, window, cx),
+            RowKind::Notice(_) => {}
+        }
+        cx.notify();
+    }
+    pub fn move_in_explorer(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(project) = &self.project else {
+            return;
+        };
+        let selectable: Vec<_> = project
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| !matches!(row.kind, RowKind::Notice(_)))
+            .collect();
+        if selectable.is_empty() {
+            return;
+        }
+        let current = selectable
+            .iter()
+            .position(|(_, row)| Some(&row.path) == self.explorer_cursor.as_ref());
+        let next = current.map_or(0, |index| {
+            index.saturating_add_signed(delta).min(selectable.len() - 1)
+        });
+        let (index, row) = selectable[next];
+        self.explorer_cursor = Some(row.path.clone());
+        self.explorer_scroll
+            .scroll_to_item(index, ScrollStrategy::Center);
+        cx.notify();
+    }
+    pub fn open_in_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.project.as_ref().and_then(|project| {
+            project
+                .rows
+                .iter()
+                .position(|row| Some(&row.path) == self.explorer_cursor.as_ref())
+        }) {
+            self.activate_project_row(index, window, cx);
+        }
+    }
+    pub fn expand_in_explorer(
+        &mut self,
+        expand: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = &self.project else {
+            return;
+        };
+        let Some(index) = project
+            .rows
+            .iter()
+            .position(|row| Some(&row.path) == self.explorer_cursor.as_ref())
+        else {
+            return;
+        };
+        let row = &project.rows[index];
+        if let RowKind::Directory { expanded } = row.kind {
+            if expanded != expand {
+                self.activate_project_row(index, window, cx);
+                return;
+            }
+            if expand
+                && project.rows.get(index + 1).is_some_and(|next| {
+                    next.depth > row.depth && !matches!(next.kind, RowKind::Notice(_))
+                })
+            {
+                self.move_in_explorer(1, cx);
+                return;
+            }
+        }
+        if !expand && row.path != project.root {
+            self.explorer_cursor = row.path.parent().map(PathBuf::from);
+            cx.notify();
+        }
+    }
+    pub fn analyze_project(&mut self, cx: &mut Context<Self>) {
+        let Some(project) = &self.project else { return };
+        self.profiler.visible = false;
+        self.analysis.visible = true;
+        self.playing = false;
+        if !self.analysis.running && self.analysis.report.is_none() {
+            self.analysis.running = true;
+            let root = project.root.clone();
+            let generation = self.project_generation;
+            let cancel = self.analysis.cancel.clone();
+            let sender = self.sender.clone();
+            let worker = thread::Builder::new()
+                .stack_size(32 * 1024 * 1024)
+                .spawn(move || {
+                    let report = std::panic::catch_unwind(|| crate::analysis::scan(&root, &cancel))
+                        .unwrap_or_else(|_| crate::analysis::Report {
+                            issues: vec!["Analysis stopped while parsing a file".into()],
+                            ..Default::default()
+                        });
+                    if !cancel.is_cancelled() {
+                        let _ = sender.send(Message::Analyzed(generation, report));
+                    }
+                });
+            if let Err(error) = worker {
+                self.analysis.running = false;
+                self.analysis.visible = false;
+                self.status = format!("Cannot start analysis: {error}");
+            }
+        }
+        cx.notify();
+    }
+    fn select_line(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let start = self
+            .source
+            .split_inclusive('\n')
+            .take(line.saturating_sub(1))
+            .map(str::len)
+            .sum::<usize>();
+        let end = start + self.source[start..].lines().next().unwrap_or("").len();
+        self.editor.update(cx, |state, cx| {
+            state.set_selected_range(start..end, cx);
+            state.focus(window, cx);
+        });
+    }
+    pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_at(path, None, window, cx);
+    }
+    pub fn open_at(
+        &mut self,
+        path: PathBuf,
+        line: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.analysis.visible = false;
+        if self.path.as_ref() == Some(&path) {
+            // Re-selecting the current file cancels an in-flight switch to another file.
+            self.open_request += 1;
+            if let Some(line) = line {
+                self.select_line(line, window, cx);
+            }
+            self.status = format!("{} file selected", self.language.name());
+            self.editor.update(cx, |state, cx| state.focus(window, cx));
+            cx.notify();
+            return;
+        }
         if self.dirty() {
+            let document = self.document_id;
+            let source = self.source.clone();
             let answer = window.prompt(
                 PromptLevel::Warning,
                 "Discard unsaved source changes?",
@@ -1234,44 +1796,42 @@ impl Workbench {
             );
             cx.spawn_in(window, async move |view, cx| {
                 if answer.await == Ok(1) {
-                    let _ = view.update_in(cx, |this, window, cx| {
-                        this.open_picker(window, cx);
+                    let _ = view.update_in(cx, |this, _, cx| {
+                        if this.document_id == document && this.source == source {
+                            this.read_path(path, line, cx);
+                        }
                     });
                 }
             })
             .detach();
             return;
         }
-        self.open_picker(window, cx);
+        self.read_path(path, line, cx);
+    }
+    fn read_path(&mut self, path: PathBuf, line: Option<usize>, cx: &mut Context<Self>) {
+        self.open_request += 1;
+        let request = self.open_request;
+        self.open_line = line.map(|line| (request, line));
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let result = project::read_file(&path).map_err(|error| error.to_string());
+            let _ = sender.send(Message::Opened(request, path, result));
+        });
+        self.status = "Opening file…".into();
+        cx.notify();
     }
     fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let generation = self.generation;
         let answer = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open Rust (.rs) or Mini (.mini) source".into()),
+            prompt: Some("Open a UTF-8 text file".into()),
         });
-        let sender = self.sender.clone();
-        cx.spawn_in(window, async move |_, _| {
+        cx.spawn_in(window, async move |view, cx| {
             if let Ok(Ok(Some(paths))) = answer.await
                 && let Some(path) = paths.into_iter().next()
             {
-                thread::spawn(move || {
-                    let result = (|| {
-                        use std::io::Read;
-                        let mut bytes = vec![];
-                        std::fs::File::open(&path)?
-                            .take(65_537)
-                            .read_to_end(&mut bytes)?;
-                        if bytes.len() > 65_536 {
-                            return Err(std::io::Error::other("source exceeds 64 KiB"));
-                        }
-                        String::from_utf8(bytes).map_err(std::io::Error::other)
-                    })()
-                    .map_err(|e| e.to_string());
-                    let _ = sender.send(Message::Opened(generation, path, result));
-                });
+                let _ = view.update_in(cx, |this, window, cx| this.open_path(path, window, cx));
             }
         })
         .detach();
@@ -1306,8 +1866,15 @@ impl Workbench {
             .as_ref()
             .and_then(|p| p.parent())
             .map(PathBuf::from)
+            .or_else(|| self.project.as_ref().map(|project| project.root.clone()))
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/tmp")));
-        let answer = cx.prompt_for_new_path(&directory, Some(self.language.filename()));
+        let filename = self
+            .path
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .and_then(|name| name.to_str())
+            .unwrap_or(self.language.filename());
+        let answer = cx.prompt_for_new_path(&directory, Some(filename));
         cx.spawn_in(window, async move |_, _| {
             if let Ok(Ok(Some(path))) = answer.await {
                 save(path);

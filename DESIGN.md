@@ -303,6 +303,7 @@ The native macOS title bar and command toolbar share one 52px row. Native traffi
 | Window | Default 1440×900; minimum 1000×680, with native controls integrated into the toolbar. |
 | Unified title bar and toolbar / phase rail | Heights 52px / 48px; no separate title-bar row. |
 | Pane headers | Height 42px. |
+| Project explorer | Optional far-left sidebar; default width 220px, resizable range 180–360px. Opening a project shows it; the toolbar toggle or `⌘⇧E` hides or shows it. |
 | Source pane | Default width 400px in Rust and 330px in Mini; resizable range 260–1400px. |
 | Representation pane | Flexible width; range starts at 330px. |
 | Inspector | Default width 260px; resizable range 220–500px. |
@@ -311,7 +312,9 @@ The native macOS title bar and command toolbar share one 52px row. Native traffi
 | Bottom tabs / status | Heights 38px / 28px. |
 | Narrow-view selector | Height 34px. |
 
-When the viewport width is strictly below 1200px, Diagram and Inspector become tabs sharing the middle pane; a separate right inspector is absent. At 1200px and above, the inspector is a separate pane when enabled. This applies to both modes and is a desktop window adaptation; no mobile platform layout is defined.
+When the viewport width is strictly below 1200px, Diagram and Inspector become tabs sharing the middle pane; a separate right inspector is absent. With the project explorer visible, this threshold is 1420px. At or above the applicable threshold, the inspector is a separate pane when enabled. This applies to both modes and is a desktop window adaptation; no mobile platform layout is defined.
+
+The project explorer inherits the existing panel surface, dividers, system typography, native folder/file controls, and blue selection cues. Indented rows express directory depth, disclosure arrows expose folder state, and a compact header holds Open Project and Refresh. The existing editor remains adjacent to the tree; project browsing adds no new palette, type scale, or control language.
 
 The graph camera refits to actual viewport changes while it remains in a fitted mode. Manual pan, scroll pan, manual zoom, or Focus selection leaves fitted mode. Phase changes and representation-mode changes restore readable phase fit. Automatic fits stop at 120%; manual zoom spans 12–200%. These are camera behaviors, not typography tokens.
 

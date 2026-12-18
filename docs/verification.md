@@ -15,7 +15,7 @@ sh scripts/bundle-macos.sh
 codesign --verify --strict "target/release/RustPiler.app"
 ```
 
-The workspace has 30 passing tests:
+The initial release verification covered 30 passing tests:
 
 - 15 compiler tests cover parsing and precedence, types and scopes, branches and loops, short-circuiting, signed integer boundaries, optimization and traps, Unicode source spans, partial diagnostics, cancellation, limits, and deterministic checkpoint replay.
 - 8 headless GPUI tests cover synchronized playback/source selection, keyboard focus, stale compilation and save results, compact Inspector tabs, streamed console chunks, readable initial graph framing at 1280×800, 1440×900, and 1600×1000; plus Rust/Mini language switching, Rust artifact tabs at 1000px, diagnostic navigation, the Format shortcut while editing, and stale Rust build/format results.
@@ -64,3 +64,11 @@ Formatting, Clippy across all workspace targets/features with denied warnings, a
 The application was renamed to RustPiler on 2026-11-09. Window titles, the toolbar, the application menu, keyboard contexts, temporary directory prefixes, package metadata, and documentation use the new name. Cargo builds the `rustpiler` executable, and the macOS packaging script creates `target/release/RustPiler.app` with bundle identifier `dev.rustpiler.app`.
 
 Formatting, Clippy across all workspace targets/features with denied warnings, all 32 workspace tests, rustdoc, the release packaging script, and strict code-signature verification passed after the rename. The source plist and bundle script also passed their syntax checks.
+
+## Project explorer
+
+The current workspace has 40 passing tests (15 core, 25 app). After the final file-switch race fix, formatting, Clippy across all workspace targets/features with denied warnings, all workspace tests, rustdoc, release packaging, and strict code-signature verification passed. Added coverage checks folders-first lazy listings, expansion-preserving refresh, symbolic-link recursion prevention, UTF-8/editor-size limits, opening and saving project text files, keyboard navigation, unsaved-edit cancellation and failed reads, stale file/directory results, folder-picker document preservation, and command visibility at 1000×680, 1280×800, and 1440×900.
+
+Live checks exercised the native folder picker, directory expansion, keyboard navigation, and opening the actual `Cargo.toml` as editable text. The scoped dark-appearance captures are `.impeccable/review/project-1440-dark.png`, `project-text-1440-dark.png`, and `project-compact-dark.png`, covering 1440×900 and 1000×680 logical windows. A fresh finish reviewer returned `ship` with no material fixes for these three captures and sampled source behavior; the review is `.impeccable/review/project-finish-review.md`. Light appearance, transient states, VoiceOver, and uncaptured resize extremes are outside that visual verdict.
+
+The documentation records the project tree and current-file editing/build boundary. Existing DESIGN.md tokens and the Mini-focused `.impeccable/design.json` snapshot are preserved; this feature adds no visual system replacement. Project folders can be browsed, while Cargo workspace/dependency/module builds remain unsupported. The 2 MiB text editor limit is separate from the 64 KiB compiler source limit.

@@ -55,13 +55,17 @@ The app itself still builds on stable Rust. Inspection was verified with `rustc 
 | 6 ARM64 | The assembly emitted by the rustc LLVM backend; source selections use emitted `.loc` line information where present |
 | 7 Build | Actual rustc exit status, linked executable, command log, and instruction bytes read by `llvm-objdump` for symbols emitted for the current crate |
 
+**6 ARM64 → Cycles** opens a source-to-assembly comparison for both Rust and Mini. Click either side to highlight the source, hover to read truncated text, or click **By line** to sort by estimated cost. The bar shows each line’s total relative to the most expensive mapped line. Blue means below 40%, amber means 40% to under 75%, and red means 75% or more. Unmapped instructions are counted separately. During replay the view includes only instructions reached so far.
+
+Cycle estimates use a simple teaching model. Each emitted instruction counts once, including instructions on mutually exclusive paths. Divide and square root cost 12, loads 4, selected multiply and floating-point operations 3, stores 2, and other instructions 1. These weights are illustrative. They do not measure hardware cycles, execution frequency, cache effects, instruction overlap, or time inside function calls.
+
 The graphs are projections of compiler records and emitted files. Inspector details retain those records and their provenance. **Raw output** shows the unmodified dump for the selected phase; the build folder contains the original files and MIR pass snapshots. Display IDs belong to the viewer; original rustc IDs remain in the raw dump and direct fields.
 
 **Replay is recorded-artifact inspection**, not an instrumented debugger of rustc's internal instruction execution. AST records are visited in dump order; MIR snapshots follow their file/pass ordering, not a claim about interleaved compiler query execution. Seeking does not recompile or rerun external tools. Graphs show up to 4,000 nodes per tree/token view and at most 2,000 local MIR snapshots; full raw files remain available in the build folder. Individual frontend dumps have a 32 MiB inspection limit.
 
 If compilation fails, successful earlier artifacts remain inspectable. Rust may emit error-recovery MIR despite a type error; the viewer preserves it exactly and keeps the build failed. Stages that emitted nothing show that fact. A failed build never becomes runnable.
 
-- **New Rust** (`⌘N`) creates an unsaved `.rs` document; **Open** detects `.rs` files; Save suggests `program.rs`.
+- **New Rust** (`⌘N`) creates an unsaved `.rs` document; **Open File** detects `.rs` files; Save suggests `program.rs`.
 - Editing includes Tree-sitter Rust highlighting, line numbers, automatic indentation/pairing, undo/redo, and find (`⌘F`). Lifetime apostrophes remain unpaired.
 - Type a word or press `⌃Space` for lexical keywords, standard names, macro names, and document identifiers. Semantic method completion and rust-analyzer integration are not implemented.
 - **Format** (`⌘⇧F`) uses rustfmt with edition 2024 and preserves undo history.
@@ -69,7 +73,35 @@ If compilation fails, successful earlier artifacts remain inspectable. Rust may 
 - **Diagnostics** has red errors and amber warnings. Click a diagnostic to select its source span.
 - Select a phase, then a graph node to inspect its actual fields and source. Use **Raw output**, Find, Copy, Fit overview, pan/zoom, and the inspector as needed. Optimization toggles rustc `opt-level` 0/2.
 
-Rust mode supports a single-file binary and the standard library. Cargo workspaces, external dependencies, multi-file projects, interactive stdin, semantic IDE services, and native program debugger breakpoints are outside this version. Compiler/MIR debugging facilities are documented in the [Rust compiler guide](https://rustc-dev-guide.rust-lang.org/mir/debugging.html) and [unpretty reference](https://doc.rust-lang.org/unstable-book/compiler-flags/unpretty.html).
+Rust mode compiles the current file as a single-file binary with the standard library. You can browse a project folder and edit its files, but Cargo workspace builds, external dependencies, and multi-file module builds are outside this version, along with interactive stdin, semantic IDE services, and native program debugger breakpoints. Compiler/MIR debugging facilities are documented in the [Rust compiler guide](https://rustc-dev-guide.rust-lang.org/mir/debugging.html) and [unpretty reference](https://doc.rust-lang.org/unstable-book/compiler-flags/unpretty.html).
+
+## Open a project folder
+
+Choose **File → Open Project…** (`⌘⇧O`), or choose **Open Project…** from the toolbar's **Open** menu. The menu also offers **Open File…** (`⌘O`). Opening a folder shows the project tree beside the editor and retains the current document, including unsaved edits. Toggle the sidebar with `⌘⇧E` or the toolbar sidebar button; drag its divider to resize it from the default 220px within 180–360px.
+
+Folders appear before files and load in the background when expanded. Click a folder to expand or collapse it, and click a file to edit it. With the tree focused, use `↑` / `↓` to select, `←` / `→` to navigate folders, and `Return` or `Space` to open the selection. **Refresh** rereads the listing while preserving expanded folders. Saving a file inside the project refreshes the tree; a new document's Save dialog starts in the project root.
+
+The editor opens UTF-8 text files, including `.rs`, `.mini`, `Cargo.toml`, and `README.md`. Switching files protects unsaved edits with a Cancel/Discard prompt; save first to retain them. A failed read keeps the current document. Binary, non-UTF-8, and files larger than the **2 MiB editor limit** report an error. **Compile** inspects a single Rust or Mini file with a **64 KiB compiler source limit**. This inspection cannot resolve Cargo dependencies.
+
+When the opened folder contains `Cargo.toml`, **Cargo Run** (`⌘R`) runs `cargo run` from that folder with its manifest. Select a saved Rust file or the manifest inside the project, or leave the initial unedited Rust example open. Save edits before running. Opening the folder or a project file does not run Cargo. Run only trusted projects because Cargo can execute build scripts and project code. Cargo chooses the default target and prints any errors in **Output**. Cargo runs keep the 1 MiB output limit but have no 10-second deadline. Use **Stop** (`⌘.`) to end a build or long-running app.
+
+### Analyze a codebase
+
+Use **Analyze Codebase** in the Project sidebar. The background scan reads saved Rust and Mini files, including collapsed folders. It skips symbolic links, version-control directories, `target` and `node_modules`. It does not run Cargo, build scripts or project binaries. **Issues** lists unreadable or unparseable inputs. **View analysis** reopens the snapshot. **Rescan** refreshes it after external edits.
+
+Search by file, function, variable or finding. Sort by **Bindings** or **Loop O**. Select a scope to inspect line numbers, source excerpts, nesting, branch and call counts, and potential copying or allocation sites. Click a finding to open its saved line. Each Rust pattern name counts as a binding occurrence, including parameters, destructuring, shadowing and loop variables. Constants and statics are listed separately. Mini counts `let` declarations. A binding count does not tell you how much memory a program uses.
+
+**Loop O** models explicit loop nesting. Each variable-size iteration is assumed to run n times, literal ranges and arrays have fixed length, and sequential loops use the maximum degree. Individual loop labels estimate how often their bodies run across enclosing loops. Unbounded loops, suspected recursion, macros and common iterator or sorting calls can make a scope **Unknown**. This syntactic estimate excludes callee costs and does not resolve types, conditional compilation, macro expansion or cross-file call graphs. Closures are included in their enclosing scope. Check suspected hot spots against representative runtime measurements.
+
+### Profile a running workload on macOS
+
+Choose **Profile** in the toolbar. Check the target shown in the header. For a saved Cargo project, select **Dev** or **Release**. RustPiler builds with line information and symbols and requires one binary target. Standalone Rust and Mini use the current compiled executable. Each capture launches the target once with no arguments or interactive input. Only profile trusted projects. Cargo may run build scripts. Captures have a 30-second run limit and a 1 MiB console limit. **Stop** cancels the operation.
+
+- **Run CPU** obtains elapsed, user and system time plus available hardware counters and peak memory footprint from macOS `time -lp`. The separate `sample` recording samples thread stacks at a requested 2 ms interval. Waiting threads contribute samples. Programs that finish before sampling starts still show process metrics. Cycles cover the entire run. The ARM64 Cycles tab remains a static estimate.
+- **Run Heap** uses full malloc stack logging, `leaks --atExit` and `malloc_history -allEvents`. It counts malloc allocation and free events, cumulative bytes, peak live bytes and bytes remaining at exit, including runtime allocations. It excludes VM events and cannot see every custom allocator. Retained memory at exit alone does not establish a leak. Logging adds overhead and can consume significant temporary disk space. The temporary memory graph is captured without block contents and removed after processing.
+- **Flame graph** reads from bottom to top. Width is inclusive thread sample count or cumulative allocated bytes, relative to the current view. Hover for details. Click to zoom, **Parent** to move up one frame, or **Reset** to restore the complete view. Narrow frames under 0.1% become visible when zooming into their parent. Self weight excludes children. Source locations appear when symbols provide them.
+
+To verify capture on a generated Rust workload, run `cargo test live_capture -- --ignored --nocapture`.
 
 ## Explore the Mini pipeline
 
@@ -82,7 +114,7 @@ Rust mode supports a single-file binary and the standard library. Cargo workspac
 
 Editing invalidates the previous compilation and executable. Backward stepping restores recorded compiler state and does not rerun the program or repeat tool invocations. The interface shows build readiness separately from the trace position.
 
-**Open** and **Save** operate on UTF-8 `.mini` and `.rs` files. Unsaved edits are protected when replacing the document or closing the window. In **Build log**, use **Export executable** to keep a standalone native program, or the folder button to inspect the generated assembly, object, runtime helper, and executable. Temporary build files are removed when their build is released.
+**Open File** and **Save** operate on UTF-8 text files; `.mini` and `.rs` enable their respective compiler modes. Unsaved edits are protected when replacing the document or closing the window. In **Build log**, use **Export executable** to keep a standalone native program, or the folder button to inspect the generated assembly, object, runtime helper, and executable. Temporary build files are removed when their build is released.
 
 | Shortcut | Action |
 | --- | --- |
@@ -93,7 +125,10 @@ Editing invalidates the previous compilation and executable. Backward stepping r
 | `Space` in graph | Play or pause; Space still types normally in the editor |
 | `↑` / `↓` in graph | Inspect previous / next artifact |
 | `Return` in graph | Focus the selected artifact |
-| `⌘O` / `⌘S` / `⌘⇧S` | Open / Save / Save As |
+| `⌘O` / `⌘⇧O` | Open File / Open Project |
+| `⌘⇧E` | Toggle the project explorer |
+| `↑` / `↓`, `←` / `→`, `Return` / `Space` in project tree | Select, navigate folders, open selection |
+| `⌘S` / `⌘⇧S` | Save / Save As |
 | `⌘I` | Toggle the inspector |
 
 The app starts in system appearance and offers a light/dark toggle. At narrow widths, Diagram and Inspector become tabs.
@@ -132,7 +167,7 @@ User-defined functions, strings, floats, arrays, pointers, imports, SSA, registe
 
 `rustpiler` (in `crates/compiler-app`) owns the GPUI editor, deterministic diagram layouts, source decorations, playback, document state, native subprocesses, and application packaging. Compiler and process work runs off the UI thread; generation checks reject stale results. Local variables and temporaries use stack slots, with explicit caller-saved scratch registers. A small bundled C helper handles printing and runtime errors using fixed-signature calls.
 
-Limits: 64 KiB source, 256 syntax/expression nesting levels, 100,000 compiler events, 10-second execution, and 1 MiB combined stdout/stderr. Reaching a compiler limit returns a diagnostic and retains the partial trace.
+Limits: 2 MiB per file opened in the editor; compiler limits are 64 KiB source, 256 syntax/expression nesting levels, 100,000 compiler events, 10-second execution, and 1 MiB combined stdout/stderr. Reaching a compiler limit returns a diagnostic and retains the partial trace.
 
 ## Verify
 

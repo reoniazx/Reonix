@@ -1,6 +1,11 @@
+mod analysis;
 mod app;
 mod diagram;
+mod dialect;
+mod external;
 mod native;
+mod profile;
+mod project;
 mod rust;
 mod rust_pipeline;
 mod ui;
@@ -96,6 +101,14 @@ fn configure(cx: &mut App) {
         KeyBinding::new("alt-left", app::PreviousPhase, Some("CompilerGraph")),
         KeyBinding::new("space", app::TogglePlayback, Some("CompilerGraph")),
         KeyBinding::new("cmd-o", app::Open, Some("RustPiler")),
+        KeyBinding::new("cmd-shift-o", app::OpenProject, Some("RustPiler")),
+        KeyBinding::new("cmd-shift-e", app::ToggleExplorer, Some("RustPiler")),
+        KeyBinding::new("up", app::ExplorerPrevious, Some("ProjectExplorer")),
+        KeyBinding::new("down", app::ExplorerNext, Some("ProjectExplorer")),
+        KeyBinding::new("left", app::ExplorerCollapse, Some("ProjectExplorer")),
+        KeyBinding::new("right", app::ExplorerExpand, Some("ProjectExplorer")),
+        KeyBinding::new("enter", app::ExplorerOpen, Some("ProjectExplorer")),
+        KeyBinding::new("space", app::ExplorerOpen, Some("ProjectExplorer")),
         KeyBinding::new("cmd-n", app::NewRust, Some("RustPiler")),
         KeyBinding::new("cmd-shift-f", app::Format, Some("RustPiler")),
         KeyBinding::new("cmd-shift-f", app::Format, Some("Input && mode == editor")),
@@ -112,6 +125,7 @@ fn configure(cx: &mut App) {
         Menu::new("File").items([
             MenuItem::action("New Rust file", app::NewRust),
             MenuItem::action("Open…", app::Open),
+            MenuItem::action("Open Project…", app::OpenProject),
             MenuItem::action("Save", app::Save),
             MenuItem::action("Save As…", app::SaveAs),
         ]),
@@ -126,6 +140,8 @@ fn configure(cx: &mut App) {
             MenuItem::action("Previous operation", app::PreviousStep),
         ]),
         Menu::new("View").items([
+            MenuItem::action("Toggle project explorer", app::ToggleExplorer),
+            MenuItem::action("Refresh project files", app::RefreshProject),
             MenuItem::action("Toggle inspector", app::ToggleInspector),
             MenuItem::action("Switch appearance", app::ToggleTheme),
         ]),

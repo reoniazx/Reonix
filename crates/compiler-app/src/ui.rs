@@ -1,7 +1,11 @@
+mod analysis;
+mod cycles;
+mod profiler;
 use crate::app::ToggleInspector;
 use crate::{
     app::*,
     diagram::{DetailMode, GraphNode},
+    project::RowKind,
     rust::{self, Language},
 };
 use compiler_core::{EXAMPLES, trace::*};
@@ -89,23 +93,37 @@ fn hint(text: impl Into<SharedString>, p: Palette) -> Div {
 }
 
 impl Workbench {
-    fn toolbar(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn toolbar(&self, p: Palette, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let owner = cx.weak_entity();
         let rust_owner = owner.clone();
+        let project_owner = owner.clone();
+        let file_owner = owner.clone();
         let controls = div()
             .size_full()
             .pr_4()
             .flex()
             .items_center()
-            .gap_2()
-            .child(Icon::new(IconName::Cpu).size_5().text_color(p.blue))
+            .when(compact, |el| el.gap_1())
+            .when(!compact, |el| {
+                el.gap_2()
+                    .child(Icon::new(IconName::Cpu).size_5().text_color(p.blue))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(14.))
+                            .child("RustPiler"),
+                    )
+                    .child(divider(p))
+            })
             .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(14.))
-                    .child("RustPiler"),
+                Button::new("explorer-toggle")
+                    .small()
+                    .ghost()
+                    .icon(IconName::PanelLeft)
+                    .tooltip("Toggle project explorer · ⌘⇧E")
+                    .when(self.explorer_visible, |button| button.text_color(p.blue))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_explorer(window, cx))),
             )
-            .child(divider(p))
             .child(
                 Button::new("new-rust")
                     .small()
@@ -119,8 +137,23 @@ impl Workbench {
                     .small()
                     .ghost()
                     .icon(IconName::FolderOpen)
-                    .tooltip("Open source · ⌘O")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_file(window, cx))),
+                    .tooltip("Open file or project")
+                    .dropdown_menu(move |menu, _, _| {
+                        let project_owner = project_owner.clone();
+                        let file_owner = file_owner.clone();
+                        menu.item(PopupMenuItem::new("Open Project…").on_click(
+                            move |_, window, cx| {
+                                let _ = project_owner
+                                    .update(cx, |this, cx| this.open_project(window, cx));
+                            },
+                        ))
+                        .item(
+                            PopupMenuItem::new("Open File…").on_click(move |_, window, cx| {
+                                let _ =
+                                    file_owner.update(cx, |this, cx| this.open_file(window, cx));
+                            }),
+                        )
+                    }),
             )
             .child(
                 Button::new("save")
@@ -183,6 +216,7 @@ impl Workbench {
                     } else {
                         "Optimization off"
                     })
+                    .disabled(!self.language.compilable() && !matches!(self.language,Language::Other(d) if d.artifact()==Some("Assembly")))
                     .icon(if self.optimizing {
                         IconName::Check
                     } else {
@@ -202,10 +236,11 @@ impl Workbench {
                     .icon(IconName::Cpu)
                     .label(if self.compiling {
                         "Compiling…"
-                    } else {
+                    } else if matches!(self.language,Language::Other(_)) {"Inspect"} else {
                         "Compile"
                     })
-                    .tooltip("Compile and build native executable · ⌘B")
+                    .disabled(self.language==Language::Text)
+                    .tooltip("Inspect source or build native executable · ⌘B")
                     .on_click(cx.listener(|this, _, _, cx| this.start_compile(cx))),
             )
             .child(
@@ -213,12 +248,35 @@ impl Workbench {
                     .small()
                     .ghost()
                     .icon(IconName::Play)
-                    .label("Run")
+                    .label(if self.cargo_root().is_some() {
+                        "Cargo Run"
+                    } else {
+                        "Run"
+                    })
                     .disabled(
-                        self.running || (self.language == Language::Mini && self.native.is_none()),
+                        (!self.language.compilable() && self.cargo_root().is_none() && self.external_target().is_none()) || (matches!(self.language,Language::Other(_)) && self.compiling)
+                            || self.running
+                            || (self.language == Language::Mini && self.native.is_none()),
                     )
-                    .tooltip("Run native executable · ⌘R")
+                    .tooltip(if self.cargo_root().is_some() {
+                        "Run saved project with cargo run · ⌘R"
+                    } else {
+                        "Run native executable · ⌘R"
+                    })
                     .on_click(cx.listener(|this, _, _, cx| this.run_program(cx))),
+            )
+            .child(
+                Button::new("profile")
+                    .small()
+                    .ghost()
+                    .label("Profile")
+                    .when(self.profiler.visible, |b| b.text_color(p.blue))
+                    .tooltip("CPU samples and heap allocations")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.analysis.visible = false;
+                        this.profiler.visible = !this.profiler.visible;
+                        cx.notify();
+                    })),
             )
             .child(
                 Button::new("stop")
@@ -371,11 +429,7 @@ impl Workbench {
                         .text_size(px(13.))
                         .font_family("Menlo")
                         .bordered(false)
-                        .aria_label(if self.language == Language::Rust {
-                            "Rust source code"
-                        } else {
-                            "Mini source code"
-                        }),
+                        .aria_label(format!("{} source code", self.language.name())),
                 ),
             )
             .child(
@@ -390,7 +444,9 @@ impl Workbench {
                     .child(
                         div()
                             .text_size(px(12.))
-                            .child(if self.language == Language::Rust {
+                            .child(if !self.language.compilable() {
+                                "UTF-8 text"
+                            } else if self.language == Language::Rust {
                                 "Rust 2024 · single file"
                             } else if self.path.is_none() && self.source == EXAMPLES[self.example].1
                             {
@@ -400,14 +456,230 @@ impl Workbench {
                             }),
                     )
                     .child(hint(
-                        if self.language == Language::Rust {
+                        if !self.language.compilable() {
+                            "⌘F find     ⌘S save"
+                        } else if self.language == Language::Rust {
                             "⌃Space suggestions     ⌘F find     ⌘⇧F format"
                         } else {
                             "let  ·  if / else  ·  while  ·  print"
                         },
                         p,
                     ))
-                    .child(hint("⌘B compile     ⌘R run     ⌘S save", p)),
+                    .when(self.language.compilable(), |el| {
+                        el.child(hint("⌘B compile     ⌘R run     ⌘S save", p))
+                    }),
+            )
+            .into_any_element()
+    }
+    fn explorer_panel(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let count = self
+            .project
+            .as_ref()
+            .map_or(0, |project| project.rows.len());
+        let content = if self.project.is_some() {
+            uniform_list(
+                "project-files",
+                count,
+                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                    let Some(project) = &this.project else {
+                        return vec![];
+                    };
+                    range
+                        .map(|index| {
+                            let row = &project.rows[index];
+                            let selected = this.explorer_cursor.as_ref() == Some(&row.path);
+                            let active = this.path.as_ref() == Some(&row.path)
+                                && matches!(row.kind, RowKind::File);
+                            let name = row
+                                .path
+                                .file_name()
+                                .unwrap_or(row.path.as_os_str())
+                                .to_string_lossy()
+                                .into_owned();
+                            let expanded =
+                                matches!(row.kind, RowKind::Directory { expanded: true });
+                            let notice = matches!(row.kind, RowKind::Notice(_));
+                            div()
+                                .id(("project-entry", index))
+                                .test_support()
+                                .role(if notice { Role::Status } else { Role::TreeItem })
+                                .aria_label(match &row.kind {
+                                    RowKind::Notice(text) => text.clone(),
+                                    _ => row.path.display().to_string(),
+                                })
+                                .aria_selected(!notice && selected)
+                                .when(matches!(row.kind, RowKind::Directory { .. }), |el| {
+                                    el.aria_expanded(expanded)
+                                })
+                                .h(px(28.))
+                                .w_full()
+                                .pr_2()
+                                .pl(px(8. + row.depth as f32 * 14.))
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .text_size(px(12.))
+                                .bg(if !notice && selected {
+                                    p.blue.alpha(0.12)
+                                } else {
+                                    p.panel
+                                })
+                                .text_color(if notice { p.muted } else { p.text })
+                                .when(!notice, |el| {
+                                    el.cursor_pointer()
+                                        .hover(move |style| style.bg(p.blue.alpha(0.08)))
+                                })
+                                .child(div().w(px(14.)).flex_none().when(!notice, |el| {
+                                    el.when(matches!(row.kind, RowKind::Directory { .. }), |el| {
+                                        el.child(
+                                            Icon::new(if expanded {
+                                                IconName::ChevronDown
+                                            } else {
+                                                IconName::ChevronRight
+                                            })
+                                            .size(px(12.))
+                                            .text_color(p.muted),
+                                        )
+                                    })
+                                }))
+                                .when(!notice, |el| {
+                                    el.child(
+                                        Icon::new(match row.kind {
+                                            RowKind::Directory { expanded: true } => {
+                                                IconName::FolderOpen
+                                            }
+                                            RowKind::Directory { .. } => IconName::Folder,
+                                            _ => IconName::File,
+                                        })
+                                        .size(px(14.))
+                                        .text_color(if active { p.blue } else { p.muted }),
+                                    )
+                                })
+                                .child(div().min_w_0().flex_1().truncate().child(match &row.kind {
+                                    RowKind::Notice(text) => text.clone(),
+                                    _ => name,
+                                }))
+                                .when(active, |el| {
+                                    el.child(
+                                        div().size(px(5.)).flex_none().rounded_full().bg(p.blue),
+                                    )
+                                })
+                                .when(!notice, |el| {
+                                    el.on_click(cx.listener(move |this, _, window, cx| {
+                                        this.activate_project_row(index, window, cx);
+                                    }))
+                                })
+                        })
+                        .collect()
+                }),
+            )
+            .track_scroll(&self.explorer_scroll)
+            .size_full()
+            .into_any_element()
+        } else {
+            div()
+                .p_4()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(div().text_size(px(13.)).child("Open a project folder"))
+                .child(hint("Browse folders and select a file to edit.", p))
+                .child(
+                    Button::new("open-project-empty")
+                        .small()
+                        .outline()
+                        .label("Open Project…")
+                        .on_click(cx.listener(|this, _, window, cx| this.open_project(window, cx))),
+                )
+                .into_any_element()
+        };
+        div()
+            .id("project-explorer")
+            .test_support()
+            .key_context("ProjectExplorer")
+            .track_focus(&self.explorer_focus)
+            .role(Role::Tree)
+            .aria_label("Project files")
+            .size_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .bg(p.panel)
+            .on_action(cx.listener(|this, _: &ExplorerNext, _, cx| this.move_in_explorer(1, cx)))
+            .on_action(
+                cx.listener(|this, _: &ExplorerPrevious, _, cx| this.move_in_explorer(-1, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ExplorerOpen, window, cx| this.open_in_explorer(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ExplorerExpand, window, cx| {
+                this.expand_in_explorer(true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ExplorerCollapse, window, cx| {
+                this.expand_in_explorer(false, window, cx)
+            }))
+            .child(
+                div()
+                    .h(px(42.))
+                    .flex_none()
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(p.line)
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Project"),
+                    )
+                    .child(
+                        Button::new("open-project")
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::FolderOpen)
+                            .tooltip("Open project folder · ⌘⇧O")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_project(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("refresh-project")
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::RefreshCw)
+                            .disabled(self.project.is_none())
+                            .tooltip("Refresh project files")
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh_project(cx))),
+                    ),
+            )
+            .when(self.project.is_some(), |el| {
+                el.child(
+                    div().px_2().py_1().child(
+                        Button::new("analyze-codebase")
+                            .small()
+                            .w_full()
+                            .label(if self.analysis.running {
+                                "Analyzing…"
+                            } else if self.analysis.report.is_some() {
+                                "View analysis"
+                            } else {
+                                "Analyze Codebase"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.analyze_project(cx))),
+                    ),
+                )
+            })
+            .child(div().flex_1().min_h_0().py_1().child(content))
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(p.line)
+                    .child(hint("↑ ↓ select · ← → folders · ↵ open", p)),
             )
             .into_any_element()
     }
@@ -439,18 +711,36 @@ impl Workbench {
                     .truncate()
                     .child(title),
             );
+        let cycles = self.phase == Phase::Codegen && self.cycles_view;
+        if self.phase == Phase::Codegen {
+            tabs = tabs.child(self.cycles_button(p, cx));
+        }
         for (index, label) in ["Diagram", "Raw output"].into_iter().enumerate() {
             tabs = tabs.child(
                 Button::new(("rust-view", index))
                     .xsmall()
                     .ghost()
                     .label(label)
-                    .when(self.text_view == (index == 1), |b| b.text_color(p.blue))
+                    .when(!cycles && self.text_view == (index == 1), |b| {
+                        b.text_color(p.blue)
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.phase == Phase::Codegen {
+                            this.cycles_view = false;
+                        }
                         this.text_view = index == 1;
                         this.show_rust_artifact(0, window, cx);
                     })),
             );
+        }
+        if cycles {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(tabs)
+                .child(div().flex_1().min_h_0().child(self.cycles_panel(p, cx)))
+                .into_any_element();
         }
         if self.text_view && self.rust_report.is_some() {
             let alternate = match self.phase {
@@ -584,6 +874,76 @@ impl Workbench {
             .into_any_element()
     }
     fn center_panel(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        if let Language::Other(d) = self.language {
+            let mut tabs = div()
+                .h(px(42.))
+                .flex_none()
+                .px_2()
+                .flex()
+                .gap_1()
+                .items_center()
+                .bg(p.panel)
+                .border_b_1()
+                .border_color(p.line);
+            for (i, label) in [Some("Syntax tree"), d.artifact()]
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                tabs = tabs.child(
+                    Button::new(("inspect-file", i))
+                        .xsmall()
+                        .ghost()
+                        .label(label)
+                        .when(self.inspection == Some(label), |b| b.text_color(p.blue))
+                        .disabled(self.running || self.compiling)
+                        .on_click(cx.listener(move |this, _, _, cx| this.inspect_file(i != 0, cx))),
+                );
+            }
+            let content = if self.compiling || self.inspection.is_none() {
+                div()
+                    .p_4()
+                    .child(if self.compiling {
+                        "Inspecting…"
+                    } else {
+                        "Press ⌘B to refresh the syntax tree."
+                    })
+                    .into_any_element()
+            } else {
+                Editor::new(&self.rust_output)
+                    .readonly(true)
+                    .size_full()
+                    .bordered(false)
+                    .font_family("Menlo")
+                    .text_size(px(12.))
+                    .into_any_element()
+            };
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(tabs)
+                .child(div().flex_1().min_h_0().child(content))
+                .into_any_element();
+        }
+        if self.language == Language::Text {
+            return div()
+                .size_full()
+                .p_4()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .bg(p.canvas)
+                .child(Icon::new(IconName::File).size(px(32.)).text_color(p.muted))
+                .child(div().text_size(px(16.)).child("Text file"))
+                .child(hint(
+                    "Select a supported source file to inspect its syntax.",
+                    p,
+                ))
+                .into_any_element();
+        }
         if self.language == Language::Rust {
             return self.rust_panel(p, cx);
         }
@@ -611,6 +971,10 @@ impl Workbench {
                     .child(self.phase.title()),
             )
             .child(div().flex_1());
+        let cycles = self.phase == Phase::Codegen && self.cycles_view;
+        if self.phase == Phase::Codegen {
+            header = header.child(self.cycles_button(p, cx));
+        }
         if let Some((main, alternate)) = subviews {
             header = header
                 .child(
@@ -618,21 +982,40 @@ impl Workbench {
                         .xsmall()
                         .ghost()
                         .label(main)
-                        .when(self.mode == DetailMode::Main, |b| b.text_color(p.blue))
-                        .on_click(
-                            cx.listener(|this, _, _, cx| this.change_mode(DetailMode::Main, cx)),
-                        ),
+                        .when(!cycles && self.mode == DetailMode::Main, |b| {
+                            b.text_color(p.blue)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.phase == Phase::Codegen {
+                                this.cycles_view = false;
+                            }
+                            this.change_mode(DetailMode::Main, cx)
+                        })),
                 )
                 .child(
                     Button::new("detail-alternate")
                         .xsmall()
                         .ghost()
                         .label(alternate)
-                        .when(self.mode == DetailMode::Alternate, |b| b.text_color(p.blue))
+                        .when(!cycles && self.mode == DetailMode::Alternate, |b| {
+                            b.text_color(p.blue)
+                        })
                         .on_click(cx.listener(|this, _, _, cx| {
+                            if this.phase == Phase::Codegen {
+                                this.cycles_view = false;
+                            }
                             this.change_mode(DetailMode::Alternate, cx)
                         })),
                 );
+        }
+        if cycles {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(header)
+                .child(div().flex_1().min_h_0().child(self.cycles_panel(p, cx)))
+                .into_any_element();
         }
         header = header
             .child(divider(p))
@@ -1888,10 +2271,11 @@ impl Workbench {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::new(cx);
-        let narrow = window.viewport_size().width < px(1200.);
+        let narrow =
+            window.viewport_size().width < px(if self.explorer_visible { 1420. } else { 1200. });
         let rust = self.language == Language::Rust;
         let show_inspector = self.inspector && !narrow;
-        let middle = if narrow {
+        let middle = if narrow && !matches!(self.language, Language::Other(_)) {
             div()
                 .size_full()
                 .flex()
@@ -1956,7 +2340,7 @@ impl Render for Workbench {
                 .size_range(px(330.)..px(4000.))
                 .child(middle),
         );
-        if show_inspector && !narrow {
+        if show_inspector && !narrow && !matches!(self.language, Language::Other(_)) {
             horizontal = horizontal.child(
                 resizable_panel()
                     .size(px(260.))
@@ -1971,7 +2355,9 @@ impl Render for Workbench {
             .flex()
             .flex_col()
             .child(div().flex_1().min_h_0().child(horizontal))
-            .child(self.transport(p, cx));
+            .when(self.language.compilable(), |el| {
+                el.child(self.transport(p, cx))
+            });
         let body = v_resizable("workbench-rows")
             .child(
                 resizable_panel()
@@ -1985,6 +2371,31 @@ impl Render for Workbench {
                     .fixed()
                     .child(self.bottom_panel(p, cx)),
             );
+        let body = if self.profiler.visible {
+            self.profiler_panel(p, cx)
+        } else if self.analysis.visible {
+            self.analysis_panel(p, cx)
+        } else {
+            body.into_any_element()
+        };
+        let body = if self.explorer_visible {
+            h_resizable("project-layout")
+                .child(
+                    resizable_panel()
+                        .size(px(220.))
+                        .size_range(px(180.)..px(360.))
+                        .fixed()
+                        .child(self.explorer_panel(p, cx)),
+                )
+                .child(
+                    resizable_panel()
+                        .size_range(px(660.)..px(4000.))
+                        .child(body),
+                )
+                .into_any_element()
+        } else {
+            body
+        };
         let span = self
             .selected_item()
             .and_then(|v| v.span)
@@ -2039,6 +2450,15 @@ impl Render for Workbench {
                 this.seek(0, window, cx);
             }))
             .on_action(cx.listener(|this, _: &Open, window, cx| this.open_file(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &OpenProject, window, cx| this.open_project(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ToggleExplorer, window, cx| {
+                    this.toggle_explorer(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &RefreshProject, _, cx| this.refresh_project(cx)))
             .on_action(cx.listener(|this, _: &Save, window, cx| {
                 this.save_file(SaveMode::Current, window, cx)
             }))
@@ -2053,8 +2473,10 @@ impl Render for Workbench {
             .on_action(
                 cx.listener(|this, _: &ToggleTheme, window, cx| this.toggle_theme(window, cx)),
             )
-            .child(self.toolbar(p, cx))
-            .child(self.phases(p, cx))
+            .child(self.toolbar(p, window.viewport_size().width < px(1150.), cx))
+            .when(self.language.compilable(), |el| {
+                el.child(self.phases(p, cx))
+            })
             .child(div().flex_1().min_h_0().child(body))
             .child(
                 div()
@@ -2083,7 +2505,9 @@ impl Render for Workbench {
                     .child(mono(location).text_size(px(10.)).text_color(p.muted))
                     .child(divider(p))
                     .child(
-                        mono(if rust {
+                        mono(if !self.language.compilable() {
+                            self.language.name()
+                        } else if rust {
                             "Rust 2024 / native"
                         } else {
                             "Mini / ARM64"

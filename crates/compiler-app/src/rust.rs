@@ -5,7 +5,12 @@ use compiler_core::trace::{Cancellation, Span};
 use gpui_kit::{App, Task, Window, component::input::CompletionProvider};
 use lsp_types::{CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse};
 use ropey::Rope;
-use std::{collections::BTreeSet, path::PathBuf, process::Command, time::Duration};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
 
 pub const EXAMPLES: &[(&str, &str)] = &[
     (
@@ -27,24 +32,54 @@ pub enum Language {
     #[default]
     Mini,
     Rust,
+    Other(crate::dialect::Dialect),
+    Text,
 }
 impl Language {
+    pub fn from_path(path: &Path) -> Self {
+        match path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("rs") => Self::Rust,
+            Some("mini") => Self::Mini,
+            Some(ext) => crate::dialect::Dialect::detect(ext).map_or(Self::Text, Self::Other),
+            None => Self::Text,
+        }
+    }
+    pub fn compilable(self) -> bool {
+        matches!(self, Self::Rust | Self::Mini)
+    }
+    pub fn highlighter(self) -> &'static str {
+        match self {
+            Self::Rust => "rust",
+            Self::Mini => "mini",
+            Self::Other(d) => d.syntax(),
+            Self::Text => "text",
+        }
+    }
     pub fn name(self) -> &'static str {
         match self {
             Self::Mini => "Mini",
             Self::Rust => "Rust",
+            Self::Other(d) => d.name(),
+            Self::Text => "Text",
         }
     }
     pub fn untitled(self) -> &'static str {
         match self {
             Self::Mini => "Untitled.mini",
             Self::Rust => "Untitled.rs",
+            Self::Other(_) | Self::Text => "Untitled.txt",
         }
     }
     pub fn filename(self) -> &'static str {
         match self {
             Self::Mini => "program.mini",
             Self::Rust => "program.rs",
+            Self::Other(_) | Self::Text => "document.txt",
         }
     }
 }

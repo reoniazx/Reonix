@@ -66,9 +66,26 @@ pub fn execute(
     command: &mut Command,
     cancellation: &Cancellation,
     timeout: Duration,
-    mut output: impl FnMut(Stream, &str),
+    output: impl FnMut(Stream, &str),
 ) -> Result<Captured> {
+    execute_observed(command, cancellation, timeout, output, |_| {}, None)
+}
+
+// Profiler exports can exceed the console budget. Stream those bytes directly
+// to the parser, retaining normal limits for the program and diagnostics.
+pub type DataSink<'a> = &'a mut dyn FnMut(&[u8]);
+pub fn execute_observed(
+    command: &mut Command,
+    cancellation: &Cancellation,
+    timeout: Duration,
+    mut output: impl FnMut(Stream, &str),
+    started: impl FnOnce(u32),
+    mut data: Option<DataSink<'_>>,
+) -> Result<Captured> {
+    use rustix::process::{Pid, Signal, kill_process_group};
+    use std::os::unix::process::CommandExt;
     let mut child = command
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -86,6 +103,7 @@ pub fn execute(
         sender,
     );
     let start = Instant::now();
+    started(child.id());
     let mut captured = Captured {
         stdout: String::new(),
         stderr: String::new(),
@@ -94,7 +112,16 @@ pub fn execute(
     };
     let mut total = 0usize;
     let status = loop {
-        while let Ok((stream, bytes)) = receiver.try_recv() {
+        for _ in 0..64 {
+            let Ok((stream, bytes)) = receiver.try_recv() else {
+                break;
+            };
+            if stream == Stream::Stdout
+                && let Some(sink) = data.as_mut()
+            {
+                sink(&bytes);
+                continue;
+            }
             let remaining = OUTPUT_LIMIT.saturating_sub(total);
             let keep = bytes.len().min(remaining);
             total += keep;
@@ -117,7 +144,10 @@ pub fn execute(
             }
         }
         if captured.stopped.is_some() {
-            let _ = child.kill();
+            // Cargo can have rustc, build scripts or a running binary holding the pipes.
+            if kill_process_group(Pid::from_child(&child), Signal::KILL).is_err() {
+                let _ = child.kill();
+            }
             break child.wait().context("waiting for stopped process")?;
         }
         if let Some(status) = child.try_wait().context("checking process status")? {
@@ -127,6 +157,12 @@ pub fn execute(
     };
     // Drain while readers close; bounded channels must not be joined before draining.
     while let Ok((stream, bytes)) = receiver.recv() {
+        if stream == Stream::Stdout
+            && let Some(sink) = data.as_mut()
+        {
+            sink(&bytes);
+            continue;
+        }
         let remaining = OUTPUT_LIMIT.saturating_sub(total);
         let keep = bytes.len().min(remaining);
         total += keep;
@@ -247,6 +283,22 @@ pub fn build(source: &str, assembly: &str, cancellation: &Cancellation) -> Resul
 mod tests {
     use super::*;
     use compiler_core::{CompileOptions, FACTORIAL, Optimization, compile};
+    #[test]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn cancellation_stops_descendants_holding_output_pipes() {
+        let cancel = Cancellation::default();
+        let start = Instant::now();
+        let result = execute(
+            Command::new("/bin/sh").args(["-c", "sleep 8 & echo ready; wait"]),
+            &cancel,
+            Duration::from_secs(5),
+            |_, _| cancel.cancel(),
+        )
+        .unwrap();
+        assert_eq!(result.stopped, Some(StopReason::Cancelled));
+        assert!(start.elapsed() < Duration::from_secs(4));
+    }
+
     #[test]
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     fn native_programs_match_expected_outputs() {
