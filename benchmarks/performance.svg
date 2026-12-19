@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 496" width="1000" height="496" font-family="Helvetica, Arial, sans-serif" fill="#f6f6f7">
+  <title>Reonix Performance Lab — Python pair counting</title>
+  <desc>Median elapsed times before and after replacing nested loops with dictionary counts. Speedup rises from 2.16 times at 2000 items to 24.20 times at 8000 items.</desc>
+  <rect width="1000" height="496" rx="16" fill="#151518"/>
+  <g font-size="16" font-weight="bold" letter-spacing="2" fill="#ff8279">
+    <text x="36" y="42">REONIX  /  PERFORMANCE LAB</text>
+    <text x="964" y="42" text-anchor="end">v0.1.0</text>
+  </g>
+  <text x="36" y="91" font-size="34" font-weight="bold">Counting duplicate pairs in Python</text>
+  <g font-size="19">
+    <rect x="36" y="115" width="15" height="15" fill="#9899a6"/>
+    <text x="62" y="129">Nested loops · O(n²)</text>
+    <rect x="286" y="115" width="15" height="15" fill="#ff7167"/>
+    <text x="312" y="129">Dictionary · O(n) average</text>
+  </g>
+  <g stroke="#404046">
+    <path d="M36 155H964 M36 416H964 M142 200V391"/>
+    <path stroke-dasharray="3 5" d="M242 200V391 M342 200V391 M442 200V391 M542 200V391 M642 200V391"/>
+  </g>
+  <g font-size="16" fill="#c3c3cc">
+    <text x="36" y="183">Items</text>
+    <text x="142" y="183">Median elapsed time (ms)</text>
+    <text x="964" y="183" text-anchor="end">Speedup</text>
+  </g>
+  <g font-size="21" font-weight="bold">
+    <text x="36" y="233">2,000</text>
+    <text x="36" y="303">4,000</text>
+    <text x="36" y="373">8,000</text>
+  </g>
+  <path fill="#9899a6" d="M142 205h49.64v16H142Z M142 275h146.10v16H142Z M142 345h530.98v16H142Z"/>
+  <path fill="#ff7167" d="M142 230h23.03v16H142Z M142 300h23.09v16H142Z M142 370h21.94v16H142Z"/>
+  <g font-size="18">
+    <text x="202" y="219">49.64</text><text x="175" y="244">23.03</text>
+    <text x="299" y="289">146.10</text><text x="175" y="314">23.09</text>
+    <text x="684" y="359">530.98</text><text x="174" y="384">21.94</text>
+  </g>
+  <g text-anchor="end" font-weight="bold" font-size="30" fill="#ff8279">
+    <text x="964" y="236">2.16×</text>
+    <text x="964" y="306">6.33×</text>
+    <text x="964" y="376">24.20×</text>
+  </g>
+  <g font-size="17" fill="#c3c3cc">
+    <text x="36" y="448">Apple M1 Pro  ·  Python 3.15.1  ·  3 warmups + 15 runs per case  ·  Outputs verified</text>
+    <text x="36" y="474">The speedup comes from the algorithm change. Reonix measured both versions.</text>
+  </g>
+</svg>
