@@ -17,7 +17,10 @@ pub struct SelectionInspection {
     request: u64,
     due: Option<Instant>,
     cancel: Cancellation,
-    pub mouse_down: bool,
+    pub selecting: bool,
+    pub selection_gesture: bool,
+    pub position: Option<Point<Pixels>>,
+    pub drag_offset: Option<Point<Pixels>>,
     pub visible: bool,
     pub span: Span,
     pub report: Option<Box<SelectionReport>>,
@@ -31,6 +34,8 @@ impl SelectionInspection {
     }
 
     pub fn dismiss(&mut self) {
+        self.position = None;
+        self.drag_offset = None;
         self.cancel.cancel();
         self.request += 1;
         self.due = None;
@@ -59,6 +64,24 @@ impl Workbench {
         cx.notify();
     }
 
+    pub fn begin_code_selection(&mut self, cx: &mut Context<Self>) {
+        let inspection = &mut self.selection_inspection;
+        inspection.dismiss();
+        inspection.observed = None;
+        inspection.selecting = true;
+        cx.notify();
+    }
+
+    pub fn finish_pointer_gesture(&mut self, cx: &mut Context<Self>) {
+        let inspection = &mut self.selection_inspection;
+        if std::mem::take(&mut inspection.selecting) {
+            inspection.selection_gesture = true;
+        }
+        if inspection.drag_offset.take().is_some() {
+            cx.notify();
+        }
+    }
+
     pub(super) fn tick_selection(&mut self, window: &Window, cx: &mut Context<Self>) {
         let selected = self.selected_code(cx);
         let visible_editor = self.document_open && !self.analysis.visible && !self.profiler.visible;
@@ -70,6 +93,10 @@ impl Workbench {
             && !editor.search_session().open
             && editor.focus_handle(cx).is_focused(window);
         let inspection = &mut self.selection_inspection;
+        if inspection.selecting {
+            return;
+        }
+        let gesture = std::mem::take(&mut inspection.selection_gesture);
         if !visible_editor {
             if inspection.visible || inspection.due.is_some() {
                 inspection.dismiss();
@@ -81,7 +108,7 @@ impl Workbench {
         if inspection.observed != selected {
             inspection.dismiss();
             inspection.observed = selected;
-            if selected.is_some() && can_auto {
+            if gesture && selected.is_some() && can_auto {
                 inspection.due = Some(Instant::now() + Duration::from_millis(350));
             }
             cx.notify();
@@ -89,7 +116,7 @@ impl Workbench {
         if !can_auto {
             inspection.due = None;
         }
-        if !inspection.mouse_down && inspection.due.is_some_and(|due| Instant::now() >= due) {
+        if inspection.due.is_some_and(|due| Instant::now() >= due) {
             self.inspect_selected_code(cx);
         }
     }

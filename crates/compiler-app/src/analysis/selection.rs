@@ -102,17 +102,6 @@ pub fn inspect_selection(
         }
         Language::Text => Err("Code analysis requires a supported source language. Save this file with its language extension.".into()),
     };
-    if super::big_o_unsupported(language.name()) {
-        let mut warning = format!(
-            "Big O analysis is not yet supported for {}.",
-            language.name()
-        );
-        if let Some(notice) = report.notice.take() {
-            warning.push(' ');
-            warning.push_str(&notice);
-        }
-        report.notice = Some(warning);
-    }
     if can_generate_machine(language) {
         report.machine = compiled.map_or_else(
             || {
@@ -512,24 +501,17 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_big_o_keeps_structural_metrics() {
-        use Dialect::*;
-        for &(d, source) in crate::dialect::EXAMPLES {
-            if !matches!(d, Swift | Kotlin | Ruby | Lua | Zig) {
-                continue;
-            }
-            let report = inspect(Language::Other(d), source, Span::new(0, source.len()));
-            assert!(report.notice.unwrap().contains(d.name()));
-            let scope = report.summary.unwrap();
-            assert_eq!(scope.loops, 1);
-            assert_eq!(scope.complexity(), "Unsupported");
-            assert_eq!(report.function.unwrap().complexity(), "Unsupported");
-            assert!(!scope.findings.iter().any(|f| f.label.contains("O(")));
+    fn mini_loop_estimates_follow_selected_keywords() {
+        let src = "let n = 10; let i = 0; while (i < n) { let j = 0; while (j < n) { j = j + 1; } i = i + 1; }";
+        for (start, expected) in [
+            (0, "O(n²)"),
+            (src.rfind("while").unwrap(), "O(n)"),
+            (src.find("j = j").unwrap(), "O(1)"),
+        ] {
+            let report = inspect(Language::Mini, src, Span::new(start, src.len()));
+            assert!(report.notice.is_none());
+            assert_eq!(report.summary.unwrap().complexity(), expected);
         }
-        let source = "let x = 1; print(x);";
-        let report = inspect(Language::Mini, source, Span::new(0, source.len()));
-        assert!(report.notice.unwrap().contains("Mini"));
-        assert_eq!(report.summary.unwrap().complexity(), "Unsupported");
     }
 
     #[test]
@@ -541,6 +523,14 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{dialect:?}: {e}"));
             assert!(scope.bindings >= 3 && scope.loops == 1, "{dialect:?}");
             let function = report.function.unwrap();
+            if matches!(
+                dialect,
+                Dialect::Swift | Dialect::Kotlin | Dialect::Ruby | Dialect::Lua | Dialect::Zig
+            ) {
+                assert!(report.notice.is_none());
+                assert_eq!(scope.complexity(), "O(n)");
+                assert_eq!(function.complexity(), "O(n)");
+            }
             assert_eq!(function.name, "sum", "{dialect:?}");
             assert_eq!((function.bindings, function.loops), (3, 1), "{dialect:?}");
         }

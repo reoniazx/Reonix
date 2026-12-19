@@ -115,7 +115,7 @@ For an optimization loop, measure a representative workload, capture CPU or heap
 - Open files from Project or the native file dialog. Each file has its own tab, undo/redo history, cursor selection, and word wrap setting. Reopening a file selects its existing tab. A dirty dot identifies unsaved changes.
 - **New File** creates an empty UTF-8 document. Save with the desired extension to select the appropriate language and syntax highlighting. **File → New Rust file** creates a Rust template.
 - **Find** and **Replace** open the editor search panel. The editor also provides line numbers, word wrap, native text selection and clipboard shortcuts. Rust, Mini and the supported external languages receive syntax coloring as you edit. JSON, TOML, YAML, Markdown, HTML, CSS, shell scripts, and SQL also have editor highlighting.
-- By default, selecting code opens **Code inspection** automatically after a short pause; turn this off in Settings or use **Inspect** (`⌘⇧I`) explicitly. The floating popup analyzes the current buffer, including unsaved edits, and shows selected bindings, calls, syntax operations, loop depth, loop Big O, and optimization review flags. **Function** shows the containing function's metrics, and **Scopes** shows intersecting functions for a multi-function selection. Close the popup with `Esc` or its close button. Mini generates source-mapped ARM64 estimates locally. On Apple Silicon, **Generate ARM64** in the Machine code tab compiles the current single-file Rust, C, C++, or Swift buffer with the installed toolchain. The popup displays weighted cycles for emitted instructions that have source mapping. Actual hardware cycles are measured by the runtime profiler.
+- By default, **Code inspection** opens after you finish selecting code with the mouse or keyboard. Jumping to a highlighted line leaves it closed. Drag the title bar to move the popup. You can turn automatic inspection off in Settings or use **Inspect** (`⌘⇧I`) explicitly. The floating popup analyzes the current buffer, including unsaved edits, and shows selected bindings, calls, syntax operations, loop depth, loop Big O, and optimization review flags. **Function** shows the containing function's metrics, and **Scopes** shows intersecting functions for a multi-function selection. Close the popup with `Esc` or its close button. Mini generates source-mapped ARM64 estimates locally. On Apple Silicon, **Generate ARM64** in the Machine code tab compiles the current single-file Rust, C, C++, or Swift buffer with the installed toolchain. The popup displays weighted cycles for emitted instructions that have source mapping. Actual hardware cycles are measured by the runtime profiler.
 - Click **Compiler** in the tab bar to switch to compiler inspection. **Editor** returns to the full-width source view. Use the output-panel button or `⌘J` to show diagnostics and output while editing.
 - Close tabs with their close buttons or `⌘W`. Closing a modified tab or quitting with unsaved tabs prompts for confirmation. Switching tabs preserves edits in memory. Compilation and profile results belong to the selected file and can be regenerated after switching tabs.
 
@@ -207,12 +207,14 @@ Search by file, function, variable or finding. Sort by **Bindings** or **Loop O*
 
 Review prompts flag nested loops, common allocation operations, potentially unused names with one spelling occurrence in the file, and repeated function interior lines. These are conservative textual or syntax checks. Review the cited locations before making changes. They cannot establish that code is dead or that an allocation is wasteful.
 
-**Big O availability** covers Rust, Python, C, C++, JavaScript, TypeScript (including TSX), Go, Java, C#, Dart and PHP. Project Analysis and Inspect display **Unsupported** for Swift, Kotlin, Ruby, Lua, Zig and Mini. Other metrics remain available. **Unknown** means the language is supported but the analyzer could not determine the cost of a particular construct.
+**Big O availability** covers Rust, Python, C, C++, JavaScript, TypeScript (including TSX), Go, Java, C#, Dart, PHP, Swift, Kotlin, Ruby, Lua, Zig and Mini. **Unknown** means the language is supported but the analyzer could not determine the cost of a particular construct.
 
 **Loop O** estimates how work grows with a single input size `n`. Nested work multiplies and sequential work takes the largest term. The findings show the assumption at each recognized loop or operation.
 
 | Example | Estimate | Reason |
 |---|---|---|
+| Zig `for (0..n) \|i\| { use(i); }` | O(n) | The range grows with n. |
+| Mini `while (n > 1) { n = n / 2; }` | O(log n) | Each step halves the counter. |
 | Python `range(10, 0, -1)` | O(1) | All three arguments are literals. |
 | C `for (int i = n; i > 0; i--)` | O(n) | The starting value scales with the input. |
 | Rust `while n > 1 { n /= 2; }` | O(log n) | Each step halves the counter. |

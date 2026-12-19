@@ -246,14 +246,102 @@ fn add_names(
     }
 }
 
+// The iterable is evaluated once, even when it contains a sort or another traversal.
+fn iterable(d: Dialect, n: Node<'_>) -> Option<Node<'_>> {
+    match d {
+        Kotlin => {
+            let mut cursor = n.walk();
+            n.children(&mut cursor)
+                .find(|c| c.kind() == "in")?
+                .next_named_sibling()
+        }
+        Lua => field(n, &["clause"]),
+        Zig if n.kind().starts_with("for_") => n.named_child(0),
+        _ => field(
+            n,
+            &[
+                "right",
+                "collection",
+                "initializer",
+                "init",
+                "initialize",
+                "value",
+            ],
+        ),
+    }
+}
+
+fn range_cost(d: Dialect, n: Node<'_>, source: &str) -> growth::Estimate {
+    let Some(mut range) = iterable(d, n) else {
+        return growth::LINEAR;
+    };
+    if d == Ruby
+        && let Some(inner) = range.named_child(0)
+    {
+        range = inner;
+    }
+    let (start, end) = match range.kind() {
+        "for_numeric_clause" => {
+            if let Some(step) = field(range, &["step"])
+                && !matches!(text(step, source).parse::<i64>(), Ok(k) if k != 0)
+            {
+                return growth::UNKNOWN;
+            }
+            (field(range, &["start"]), field(range, &["end"]))
+        }
+        "range" | "range_expression" => (range.named_child(0), range.named_child(1)),
+        "infix_expression"
+            if range
+                .named_child(1)
+                .is_some_and(|op| matches!(text(op, source), "until" | "downTo")) =>
+        {
+            (range.named_child(0), range.named_child(2))
+        }
+        _ => return growth::LINEAR,
+    };
+    let (Some(a), Some(b)) = (start, end) else {
+        return growth::UNKNOWN;
+    };
+    let a = text(a, source);
+    let b = text(b, source);
+    if a.parse::<i64>().is_ok() {
+        growth::product(b)
+    } else if b.parse::<i64>().is_ok() {
+        growth::product(a)
+    } else {
+        growth::LINEAR
+    }
+}
+
 fn loop_cost(d: Dialect, n: Node<'_>, source: &str) -> growth::Estimate {
+    if d == Zig
+        && let Some(cond) = field(n, &["condition"])
+    {
+        // Zig permits an update after the condition, before the loop body.
+        let Some(mut step) = cond.next_named_sibling() else {
+            return growth::UNKNOWN;
+        };
+        if step.kind() == "block_expression"
+            && let Some(block) = step.named_child(0)
+        {
+            step = block;
+        }
+        if step.kind() == "block" && step.named_child_count() == 1 {
+            step = step.named_child(0).unwrap();
+        }
+        return growth::counter(text(cond, source), text(step, source), None);
+    }
     if !n.kind().contains("for") {
-        if n.kind() == "while_statement"
+        if matches!(n.kind(), "while_statement" | "while" | "while_modifier")
             && let Some(cond) = field(n, &["condition"])
-            && let Some(body) = field(n, &["body"])
+            && let Some(body) = field(n, &["body"]).or_else(|| {
+                matches!(d, Swift | Kotlin)
+                    .then(|| cond.next_named_sibling())
+                    .flatten()
+            })
         {
             let update = match body.kind() {
-                "block" | "compound_statement" | "statement_block"
+                "block" | "compound_statement" | "statement_block" | "statements" | "do"
                     if body.named_child_count() == 1 =>
                 {
                     body.named_child(0).unwrap()
@@ -263,6 +351,9 @@ fn loop_cost(d: Dialect, n: Node<'_>, source: &str) -> growth::Estimate {
             return growth::counter(text(cond, source), text(update, source), None);
         }
         return growth::UNKNOWN;
+    }
+    if matches!(d, Swift | Kotlin | Lua | Ruby | Zig) {
+        return range_cost(d, n, source);
     }
     if n.kind() == "for_statement"
         && matches!(d, C | Cpp | Java | Cs | Js | Ts | Tsx | Go | Php | Dart)
@@ -418,6 +509,7 @@ pub(super) fn inventory(
             );
         }
         let enclosing = (depth, work);
+        let mut callback = None;
         let first_token = n.child(0).map_or(n.byte_range(), |c| c.byte_range());
         let keyword_selected = included(selection, first_token);
         match n.kind() {
@@ -433,6 +525,9 @@ pub(super) fn inventory(
             | "while_expression"
             | "while"
             | "until"
+            | "while_modifier"
+            | "until_modifier"
+            | "repeat_while_statement"
             | "repeat_statement"
             | "do_statement"
             | "do_while_statement"
@@ -441,22 +536,18 @@ pub(super) fn inventory(
                 depth += 1;
                 s.loops += 1;
                 s.depth = s.depth.max(depth);
-                if super::big_o_unsupported(s.language) {
-                    s.note(line, format!("loop depth {depth}"), false);
+                let estimate = if work.is_some() {
+                    loop_cost(d, n, source)
                 } else {
-                    let estimate = if work.is_some() {
-                        loop_cost(d, n, source)
-                    } else {
-                        (None, "unknown enclosing bound")
-                    };
-                    let total = s.account(
-                        work.unwrap_or_default(),
-                        estimate,
-                        line,
-                        format!("loop depth {depth}"),
-                    );
-                    work = estimate.0.map(|_| total);
-                }
+                    (None, "unknown enclosing bound")
+                };
+                let total = s.account(
+                    work.unwrap_or_default(),
+                    estimate,
+                    line,
+                    format!("loop depth {depth}"),
+                );
+                work = estimate.0.map(|_| total);
             }
             "if_statement"
             | "if_expression"
@@ -505,6 +596,29 @@ pub(super) fn inventory(
                 );
                 s.note(line, "dependency", false);
             }
+            // Kotlin parses repeat(n) { ... } as a call on repeat(n).
+            // The inner node records the call and evaluates the count once.
+            "call_expression"
+                if d == Kotlin
+                    && let Some(call) = n.named_child(0)
+                    && call.kind() == "call_expression"
+                    && let Some(func) = call.named_child(0)
+                    && text(func, source) == "repeat"
+                    && included(selection, func.byte_range())
+                    && let Some(count) =
+                        call.named_child(1).and_then(|args| args.named_child(0))
+                    && let Some(block) = n.named_child(1)
+                    && block.kind() == "annotated_lambda" =>
+            {
+                let estimate = growth::product(text(count, source));
+                let total = s.account(
+                    work.unwrap_or_default(),
+                    (work.and(estimate.0), estimate.1),
+                    line,
+                    "call repeat".into(),
+                );
+                callback = Some((block, work.map(|_| total)));
+            }
             "call_expression"
             | "function_call_expression"
             | "function_call"
@@ -542,6 +656,18 @@ pub(super) fn inventory(
                         (d, name.as_str()),
                         (Python, "sorted" | "sort")
                             | (Js | Ts | Tsx, "sort" | "toSorted")
+                            | (Swift, "sort" | "sorted")
+                            | (
+                                Kotlin,
+                                "sort"
+                                    | "sorted"
+                                    | "sortBy"
+                                    | "sortedBy"
+                                    | "sortDescending"
+                                    | "sortedDescending"
+                            )
+                            | (Ruby, "sort" | "sort!" | "sort_by" | "sort_by!")
+                            | (Lua | Zig, "sort")
                             | (Java | Dart, "sort")
                             | (Cs, "Sort")
                             | (
@@ -557,7 +683,12 @@ pub(super) fn inventory(
                                     | "uksort"
                             )
                             | (Cpp, "sort" | "stable_sort")
-                    ) {
+                    ) || (d == Zig
+                        && matches!(
+                            text(func, source),
+                            "std.sort.pdq" | "std.sort.heap" | "std.sort.block"
+                        ))
+                    {
                         s.account(
                             work.unwrap_or_default(),
                             (work.map(|_| Growth::SORT), "assume comparison sort"),
@@ -567,7 +698,10 @@ pub(super) fn inventory(
                         ""
                     } else if matches!(
                         (d, name.as_str()),
-                        (Java, "binarySearch") | (Cs, "BinarySearch") | (Dart, "binarySearch")
+                        (Java | Kotlin | Zig, "binarySearch")
+                            | (Ruby, "bsearch" | "bsearch_index")
+                            | (Cs, "BinarySearch")
+                            | (Dart, "binarySearch")
                     ) {
                         s.account(
                             work.unwrap_or_default(),
@@ -584,6 +718,8 @@ pub(super) fn inventory(
                         (Php, "array_search" | "in_array")
                             | (Ts | Tsx, "includes" | "indexOf")
                             | (Java | Dart, "indexOf")
+                            | (Kotlin | Swift, "contains" | "indexOf" | "firstIndex")
+                            | (Ruby, "include?" | "index")
                             | (Cs, "IndexOf")
                     ) {
                         s.account(
@@ -592,6 +728,51 @@ pub(super) fn inventory(
                             line,
                             format!("call {name}"),
                         );
+                        ""
+                    } else if matches!(
+                        (d, name.as_str()),
+                        (
+                            Swift | Kotlin,
+                            "forEach"
+                                | "map"
+                                | "filter"
+                                | "reduce"
+                                | "compactMap"
+                                | "forEachIndexed"
+                                | "fold"
+                        ) | (
+                            Ruby,
+                            "each"
+                                | "each_with_index"
+                                | "map"
+                                | "collect"
+                                | "select"
+                                | "filter"
+                                | "reduce"
+                                | "times"
+                        )
+                    ) {
+                        // Apply the multiplier only to the closure, never to the receiver.
+                        let block = match d {
+                            Ruby => field(n, &["block"]),
+                            Kotlin => n.named_child(1).filter(|v| v.kind() == "annotated_lambda"),
+                            Swift => n.named_child(1).filter(|v| v.kind() == "call_suffix"),
+                            _ => None,
+                        };
+                        let estimate = if name == "times"
+                            && let Some(count) = field(n, &["receiver"])
+                        {
+                            growth::product(text(count, source))
+                        } else {
+                            growth::LINEAR
+                        };
+                        let total = s.account(
+                            work.unwrap_or_default(),
+                            (work.and(estimate.0), estimate.1),
+                            line,
+                            format!("call {name}"),
+                        );
+                        callback = block.map(|body| (body, work.map(|_| total)));
                         ""
                     } else if matches!(
                         name.as_str(),
@@ -685,17 +866,7 @@ pub(super) fn inventory(
             continue;
         }
         let once = if depth > enclosing.0 {
-            field(
-                n,
-                &[
-                    "right",
-                    "collection",
-                    "initializer",
-                    "init",
-                    "initialize",
-                    "value",
-                ],
-            )
+            iterable(d, n)
         } else {
             None
         };
@@ -706,6 +877,10 @@ pub(super) fn inventory(
                 .map(|child| {
                     let (level, cost) = if Some(child) == once {
                         enclosing
+                    } else if let Some((body, cost)) = callback
+                        && child == body
+                    {
+                        (depth, cost)
                     } else {
                         (depth, work)
                     };
@@ -850,11 +1025,11 @@ mod workspace {
         assert_eq!(report.languages["TypeScript"].files, 2);
         for scope in &report.scopes {
             match scope.language {
-                "Swift" | "Kotlin" | "Ruby" | "Lua" | "Zig" | "Mini" => {
-                    assert_eq!(scope.complexity(), "Unsupported");
-                    assert!(!scope.findings.iter().any(|f| f.label.contains("O(")));
-                }
-                "TypeScript" | "Java" | "C#" | "Dart" | "PHP" if !scope.module => {
+                "Mini" => assert_eq!(scope.complexity(), "O(1)"),
+                "Zig" | "TypeScript" | "Java" | "C#" | "Dart" | "PHP" | "Swift" | "Kotlin"
+                | "Ruby" | "Lua"
+                    if !scope.module =>
+                {
                     assert_eq!(scope.complexity(), "O(n)", "{}", scope.language)
                 }
                 _ => {}

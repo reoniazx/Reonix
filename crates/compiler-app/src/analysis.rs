@@ -2,6 +2,7 @@
 pub mod graph;
 mod growth;
 use growth::Growth;
+use rayon::prelude::*;
 mod selection;
 mod trees;
 use crate::{project, rust::Language};
@@ -13,6 +14,7 @@ pub use selection::{
 use std::{
     ops::Range,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 use syn::{
     Expr,
@@ -39,7 +41,7 @@ pub struct Report {
     pub issues: Vec<String>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Scope {
     rust_paths: Vec<Vec<String>>,
     pub language: &'static str,
@@ -75,6 +77,7 @@ fn contains(outer: Span, inner: Span) -> bool {
     outer.start <= inner.start && inner.end <= outer.end
 }
 
+#[derive(Clone)]
 pub struct Finding {
     pub line: usize,
     pub label: String,
@@ -82,25 +85,14 @@ pub struct Finding {
     pub attention: bool,
 }
 
-pub fn big_o_unsupported(language: &str) -> bool {
-    matches!(
-        language,
-        "Swift" | "Kotlin" | "Ruby" | "Lua" | "Zig" | "Mini"
-    )
-}
-
 impl Scope {
     pub fn time_rank(&self) -> Option<(usize, usize)> {
-        (!self.unknown && !big_o_unsupported(self.language))
-            .then_some((self.growth.0, self.growth.1))
+        (!self.unknown).then_some((self.growth.0, self.growth.1))
     }
 
     // Model retained items, not allocation traffic. A copy of unknown size
     // stays unranked. Keep the dominant known site for source navigation.
     fn record_space(&mut self, name: &str, work: Option<Growth>, line: usize) {
-        if big_o_unsupported(self.language) {
-            return;
-        }
         let estimate = match name {
             "push"
             | "append"
@@ -134,16 +126,13 @@ impl Scope {
     }
 
     pub fn complexity(&self) -> String {
-        if big_o_unsupported(self.language) {
-            return "Unsupported".into();
-        }
         if self.unknown {
             return "Unknown".into();
         }
         self.growth.order()
     }
     pub fn needs_review(&self) -> bool {
-        big_o_unsupported(self.language) || self.unknown || self.growth > Growth::LINEAR
+        self.unknown || self.growth > Growth::LINEAR
     }
     fn account(
         &mut self,
@@ -192,15 +181,52 @@ impl Scope {
     }
 }
 
+// Only cache file-local results. Report assembly adds paths, duplicate
+// diagnostics and links which can change when *other* files are edited.
+struct ParsedFile {
+    text: String,
+    scopes: Arc<Vec<Scope>>,
+}
+
+#[derive(Default)]
+pub struct ScanCache {
+    files: std::collections::HashMap<PathBuf, ParsedFile>,
+    source_bytes: usize,
+    items: usize,
+}
+
+impl ScanCache {
+    // Limit both retained text and the number of parsed records.
+    fn reserve(&mut self, bytes: usize, scopes: &[Scope]) -> bool {
+        if self.source_bytes + bytes > 32 * 1024 * 1024 {
+            return false;
+        }
+        let items = 1
+            + scopes.len()
+            + scopes
+                .iter()
+                .map(|s| s.findings.len() + s.callees.len() + s.rust_paths.len())
+                .sum::<usize>();
+        if self.items + items > 100_000 {
+            return false;
+        }
+        self.source_bytes += bytes;
+        self.items += items;
+        true
+    }
+}
+
 pub fn scan(root: &Path, cancel: &Cancellation) -> Report {
-    scan_with_progress(root, cancel, |_| {})
+    scan_with_progress(root, cancel, None, |_| {})
 }
 
 pub fn scan_with_progress(
     root: &Path,
     cancel: &Cancellation,
+    cache: Option<&mut ScanCache>,
     mut progress: impl FnMut(u8),
 ) -> Report {
+    let mut next = ScanCache::default();
     let mut files = Vec::new();
     let mut result = Report::default();
     let mut bodies = std::collections::HashMap::new();
@@ -259,46 +285,59 @@ pub fn scan_with_progress(
         }
     }
     let total = files.len();
+    // Keep parser stacks as large as the UI scan thread. Limit both simultaneous
+    // syntax trees and buffered source text, even for very large workspaces.
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(6)
+        .min(total);
+    let pool = if workers > 1 && !cancel.is_cancelled() {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .stack_size(32 * 1024 * 1024)
+            .build()
+            .ok()
+    } else {
+        None
+    };
     let mut last = 0;
-    for (index, (path, language)) in files.into_iter().enumerate() {
+    let mut completed = 0;
+    let batch_size = pool.as_ref().map_or(1, |_| workers * 4);
+    for batch in files.chunks(batch_size) {
         if cancel.is_cancelled() {
             return result;
         }
-        let relative = path.strip_prefix(root).unwrap_or(&path);
-        let parsed = project::read_file(&path)
-            .map_err(|e| e.to_string())
-            .and_then(|text| {
-                let lines: Vec<_> = text.lines().collect();
-                let mut scopes = match language {
-                    Language::Rust => rust_scopes(&text)?,
-                    Language::Mini => vec![mini_scope(&text, cancel)?],
-                    Language::Other(d) => trees::scopes(d, &text, cancel)?,
-                    Language::Text => unreachable!(),
-                };
-                // A spelling seen once is a review candidate only. Repeated text in
-                // comments or strings suppresses the hint rather than creating uses.
-                let mut counts = std::collections::HashMap::<&str, usize>::new();
-                for token in words.find_iter(&text) {
-                    *counts.entry(token.as_str()).or_default() += 1;
-                }
-                let stats = result.languages.entry(language.name()).or_default();
-                stats.files += 1;
-                stats.lines += lines.len();
-                for s in &mut scopes {
-                    s.language = language.name();
-                    if !s.module {
-                        for finding in &mut s.findings {
-                            if let Some(id) = finding.label.strip_prefix("binding ")
-                                && !id.starts_with('_')
-                                && counts.get(id) == Some(&1)
-                            {
-                                finding
-                                    .label
-                                    .push_str(" · possibly unused (one occurrence in file)");
-                                finding.attention = true;
-                            }
-                        }
-                        if s.end >= s.start + 5
+        let parse = |(path, language): &(PathBuf, Language)| {
+            (!cancel.is_cancelled()).then(|| {
+                let previous = cache.as_ref().and_then(|c| c.files.get(path));
+                parse_file(path, *language, cancel, &words, previous)
+            })
+        };
+        // Indexed collection preserves discovery order for duplicate diagnostics
+        // and graph links, regardless of which parser finishes first.
+        let parsed: Option<Vec<_>> = match &pool {
+            Some(pool) => pool.install(|| batch.par_iter().map(parse).collect()),
+            None => batch.iter().map(parse).collect(),
+        };
+        let Some(parsed) = parsed else { return result };
+        for ((path, language), parsed) in batch.iter().zip(parsed) {
+            if cancel.is_cancelled() {
+                return result;
+            }
+            let relative = path.strip_prefix(root).unwrap_or(path);
+            match parsed {
+                Ok(ParsedFile { text, scopes }) => {
+                    let retain = cache.is_some() && next.reserve(text.len(), &scopes);
+                    let saved = retain.then(|| Arc::clone(&scopes));
+                    let mut scopes = Arc::unwrap_or_clone(scopes);
+                    let lines: Vec<_> = text.lines().collect();
+                    let stats = result.languages.entry(language.name()).or_default();
+                    stats.files += 1;
+                    stats.lines += lines.len();
+                    for s in &mut scopes {
+                        s.language = language.name();
+                        if !s.module
+                            && s.end >= s.start + 5
                             && let Some(body) = lines.get(s.start..s.end - 1)
                         {
                             let key = (s.language, body.join("\n"));
@@ -312,38 +351,40 @@ pub fn scan_with_progress(
                                 bodies.insert(key, (relative.display().to_string(), s.start));
                             }
                         }
+                        if s.depth > 1 {
+                            s.note(
+                                s.start,
+                                "Nested loops · check repeated scans or indexing",
+                                true,
+                            );
+                        }
+                        if s.branches + s.loops >= 10 {
+                            s.note(s.start, "Many decisions · review independent paths", true);
+                        }
+                        stats.functions += usize::from(!s.module);
+                        stats.bindings += s.bindings;
+                        stats.loops += s.loops;
+                        stats.alerts += s.findings.iter().filter(|f| f.attention).count();
+                        s.file = relative.into();
+                        s.finish(&lines);
                     }
-                    if s.depth > 1 {
-                        s.note(
-                            s.start,
-                            "Nested loops · check repeated scans or indexing",
-                            true,
-                        );
+                    result.graph.add(relative);
+                    result.files += 1;
+                    result.lines += lines.len();
+                    result.scopes.extend(scopes);
+                    if let Some(scopes) = saved {
+                        next.files.insert(path.clone(), ParsedFile { text, scopes });
                     }
-                    if s.branches + s.loops >= 10 {
-                        s.note(s.start, "Many decisions · review independent paths", true);
-                    }
-                    stats.functions += usize::from(!s.module);
-                    stats.bindings += s.bindings;
-                    stats.loops += s.loops;
-                    stats.alerts += s.findings.iter().filter(|f| f.attention).count();
-                    s.file = relative.into();
-                    s.finish(&lines);
                 }
-                result.graph.add(relative);
-                result.files += 1;
-                result.lines += lines.len();
-                result.scopes.extend(scopes);
-                Ok(())
-            });
-        if let Err(e) = parsed {
-            result.issues.push(format!("{} · {e}", relative.display()));
-        }
-        // Reserve completion for the connected, sorted report.
-        let percent = ((index + 1) * 100 / total).min(99) as u8;
-        if percent != last {
-            progress(percent);
-            last = percent;
+                Err(e) => result.issues.push(format!("{} · {e}", relative.display())),
+            }
+            completed += 1;
+            // Reserve completion for the connected, sorted report.
+            let percent = (completed * 100 / total).min(99) as u8;
+            if percent != last {
+                progress(percent);
+                last = percent;
+            }
         }
     }
     if !cancel.is_cancelled() {
@@ -352,7 +393,59 @@ pub fn scan_with_progress(
     result
         .scopes
         .sort_by(|a, b| (&a.file, a.start).cmp(&(&b.file, b.start)));
+    if let Some(cache) = cache
+        && !cancel.is_cancelled()
+    {
+        *cache = next;
+    }
     result
+}
+
+fn parse_file(
+    path: &Path,
+    language: Language,
+    cancel: &Cancellation,
+    words: &regex::Regex,
+    previous: Option<&ParsedFile>,
+) -> Result<ParsedFile, String> {
+    let text = project::read_file(path).map_err(|e| e.to_string())?;
+    if let Some(old) = previous
+        && old.text == text
+    {
+        return Ok(ParsedFile {
+            text,
+            scopes: Arc::clone(&old.scopes),
+        });
+    }
+    let mut scopes = match language {
+        Language::Rust => rust_scopes(&text)?,
+        Language::Mini => vec![mini_scope(&text, cancel)?],
+        Language::Other(d) => trees::scopes(d, &text, cancel)?,
+        Language::Text => unreachable!(),
+    };
+    // A spelling seen once is a review candidate only. Repeated text in
+    // comments or strings suppresses the hint rather than creating uses.
+    let mut counts = std::collections::HashMap::<&str, usize>::new();
+    for token in words.find_iter(&text) {
+        *counts.entry(token.as_str()).or_default() += 1;
+    }
+    for s in scopes.iter_mut().filter(|s| !s.module) {
+        for finding in &mut s.findings {
+            if let Some(id) = finding.label.strip_prefix("binding ")
+                && !id.starts_with('_')
+                && counts.get(id) == Some(&1)
+            {
+                finding
+                    .label
+                    .push_str(" · possibly unused (one occurrence in file)");
+                finding.attention = true;
+            }
+        }
+    }
+    Ok(ParsedFile {
+        text,
+        scopes: Arc::new(scopes),
+    })
 }
 
 fn mini_scope(text: &str, cancel: &Cancellation) -> Result<Scope, String> {
@@ -365,6 +458,66 @@ fn mini_scope(text: &str, cancel: &Cancellation) -> Result<Scope, String> {
         },
     );
     mini_inventory(text, &report, None)
+}
+
+fn mini_loop_cost(
+    ast: &compiler_core::parser::Ast,
+    text: &str,
+    condition: compiler_core::trace::NodeId,
+    body: compiler_core::trace::NodeId,
+    previous: Option<compiler_core::trace::NodeId>,
+) -> growth::Estimate {
+    use compiler_core::parser::NodeKind::*;
+    let Binary { left, right, .. } = ast.node(condition).kind else {
+        return growth::UNKNOWN;
+    };
+    let Variable(counter) = &ast.node(left).kind else {
+        return growth::UNKNOWN;
+    };
+    let Block(statements) = &ast.node(body).kind else {
+        return growth::UNKNOWN;
+    };
+    let source = |id| {
+        let span = ast.node(id).span;
+        &text[span.start..span.end]
+    };
+    // Require one unconditional counter update. Conditional writes or
+    // changes to the bound invalidate the simple counter model.
+    let mut update = None;
+    let mut pending = statements.clone();
+    while let Some(id) = pending.pop() {
+        match &ast.node(id).kind {
+            Assign { name, .. } if name == counter => {
+                if update.is_some() || !statements.contains(&id) {
+                    return growth::UNKNOWN;
+                }
+                update = Some(source(id));
+            }
+            Assign { name, .. } | Let { name, .. } if name == counter || name == source(right) => {
+                return growth::UNKNOWN;
+            }
+            Block(children) => pending.extend(children),
+            If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                pending.push(*then_branch);
+                pending.extend(else_branch);
+            }
+            While { body, .. } => pending.push(*body),
+            _ => {}
+        }
+    }
+    let Some(step) = update else {
+        return growth::UNKNOWN;
+    };
+    let init = previous
+        .filter(
+            |&id| matches!(&ast.node(id).kind, Let {name,..} | Assign {name,..} if name == counter),
+        )
+        .map(source);
+    growth::counter(source(condition), step, init)
 }
 
 fn mini_inventory(
@@ -392,8 +545,8 @@ fn mini_inventory(
     let starts: Vec<_> = std::iter::once(0)
         .chain(text.match_indices('\n').map(|(i, _)| i + 1))
         .collect();
-    let mut todo = vec![(root, 0)];
-    while let Some((id, mut depth)) = todo.pop() {
+    let mut todo = vec![(root, 0, Some(Growth::FIXED), None)];
+    while let Some((id, mut depth, mut work, previous)) = todo.pop() {
         let node = ast.node(id);
         let line = starts.partition_point(|&i| i <= node.span.start);
         if selection.is_some() {
@@ -440,11 +593,22 @@ fn mini_inventory(
                     s.branches += 1;
                     s.note(line, "if", false);
                 }
-                NodeKind::While { .. } => {
+                NodeKind::While { condition, body } => {
                     depth += 1;
                     s.depth = s.depth.max(depth);
                     s.loops += 1;
-                    s.note(line, format!("while · depth {depth}"), false);
+                    let estimate = if work.is_some() {
+                        mini_loop_cost(ast, text, *condition, *body, previous)
+                    } else {
+                        (None, "unknown enclosing bound")
+                    };
+                    let total = s.account(
+                        work.unwrap_or_default(),
+                        estimate,
+                        line,
+                        format!("while · depth {depth}"),
+                    );
+                    work = estimate.0.map(|_| total);
                 }
                 NodeKind::Print(_) if selection.is_some() => {
                     s.calls += 1;
@@ -454,7 +618,11 @@ fn mini_inventory(
                 _ => {}
             }
         }
-        todo.extend(node.kind.children().into_iter().map(|child| (child, depth)));
+        let children = node.kind.children();
+        for (index, &child) in children.iter().enumerate() {
+            let previous = index.checked_sub(1).map(|i| children[i]);
+            todo.push((child, depth, work, previous));
+        }
     }
     Ok(s)
 }
@@ -808,6 +976,7 @@ impl<'a> Visit<'a> for Inventory {
 
 #[derive(Default)]
 pub struct Browser {
+    pub cache: ScanCache,
     pub graph_visible: bool,
     pub graph_focus: Option<PathBuf>,
     pub visible: bool,
@@ -836,23 +1005,16 @@ impl Browser {
     }
     pub fn sort(&mut self) {
         if let Some(report) = &mut self.report {
-            let complexity_group = |scope: &Scope| {
-                if big_o_unsupported(scope.language) {
-                    2
-                } else {
-                    u8::from(scope.unknown)
-                }
-            };
             report.scopes.sort_by(|a, b| {
                 let order = if self.by_bindings {
                     a.bindings.cmp(&b.bindings)
                 } else {
                     // Keep estimates that cannot be ranked after known complexities.
-                    let group = complexity_group(a).cmp(&complexity_group(b));
+                    let group = a.unknown.cmp(&b.unknown);
                     if group != std::cmp::Ordering::Equal {
                         return group;
                     }
-                    if complexity_group(a) == 0 {
+                    if !a.unknown {
                         a.growth.cmp(&b.growth)
                     } else {
                         std::cmp::Ordering::Equal
@@ -893,12 +1055,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mini_counter_bounds_and_ambiguous_updates() {
+        for (source, expected) in [
+            ("let i = 0; while (i < 10) { i = i + 1; }", "O(1)"),
+            (
+                "let n = 10; let i = 0; while (i < n) { print(i); i = i + 1; }",
+                "O(n)",
+            ),
+            (
+                "let n = 16; let i = n; while (i > 1) { i = i / 2; }",
+                "O(log n)",
+            ),
+            (
+                "let n = 10; let i = 0; while (i < n) { n = n + 1; i = i + 1; }",
+                "Unknown",
+            ),
+            (
+                "let i = 0; while (i < 10) { if (i < 3) { i = i + 1; } }",
+                "Unknown",
+            ),
+        ] {
+            let scope = mini_scope(source, &Cancellation::default()).unwrap();
+            assert_eq!(scope.complexity(), expected, "{source}");
+        }
+    }
+
+    #[test]
     fn scopes_sort_in_both_directions_with_unranked_complexities_last() {
         let scopes = [
             ("quadratic", "Rust", Growth(2, 0), false, 30),
             ("unknown", "Rust", Growth::FIXED, true, 50),
             ("constant", "Rust", Growth::FIXED, false, 10),
-            ("unsupported", "Swift", Growth::FIXED, false, 40),
+            ("zig", "Zig", Growth::SORT, false, 40),
             ("linear", "Rust", Growth::LINEAR, false, 20),
         ]
         .into_iter()
@@ -930,25 +1118,25 @@ mod tests {
         browser.sort();
         assert_eq!(
             order(&browser),
-            ["quadratic", "linear", "constant", "unknown", "unsupported"]
+            ["quadratic", "zig", "linear", "constant", "unknown"]
         );
         browser.sort_ascending = true;
         browser.sort();
         assert_eq!(
             order(&browser),
-            ["constant", "linear", "quadratic", "unknown", "unsupported"]
+            ["constant", "linear", "zig", "quadratic", "unknown"]
         );
         browser.by_bindings = true;
         browser.sort();
         assert_eq!(
             order(&browser),
-            ["constant", "linear", "quadratic", "unsupported", "unknown"]
+            ["constant", "linear", "quadratic", "zig", "unknown"]
         );
         browser.sort_ascending = false;
         browser.sort();
         assert_eq!(
             order(&browser),
-            ["unknown", "unsupported", "quadratic", "linear", "constant"]
+            ["unknown", "zig", "quadratic", "linear", "constant"]
         );
         browser.select_language(Some("Rust"));
         assert_eq!(
@@ -990,6 +1178,95 @@ mod tests {
     }
 
     #[test]
+    fn incremental_scan_reuses_only_unchanged_files_and_rebuilds_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut cache = ScanCache::default();
+        let rescan = |cache: &mut ScanCache| {
+            scan_with_progress(root, &Cancellation::default(), Some(cache), |_| {})
+        };
+        let a = root.join("a.rs");
+        let b = root.join("b.rs");
+        let c = root.join("c.rs");
+        let body = "fn work() {\n let a = 1;\n let b = 2;\n let c = 3;\n let d = 4;\n}";
+        std::fs::write(&a, body).unwrap();
+        std::fs::write(&b, "fn run() { work(); }").unwrap();
+        assert_eq!(rescan(&mut cache).graph.count, 1);
+        let first = cache.files[&a].scopes.clone();
+        let caller = cache.files[&b].scopes.clone();
+        std::fs::write(&c, body).unwrap();
+        let report = rescan(&mut cache);
+        assert!(Arc::ptr_eq(&first, &cache.files[&a].scopes));
+        assert_eq!(report.graph.count, 0);
+        let duplicate = |r: &Report| {
+            r.scopes
+                .iter()
+                .flat_map(|s| &s.findings)
+                .any(|f| f.label.starts_with("Repeated interior lines"))
+        };
+        assert!(duplicate(&report));
+        let copy = cache.files[&c].scopes.clone();
+        std::fs::write(&a, body.replace("work", "task").replace("1;", "9;")).unwrap();
+        let report = rescan(&mut cache);
+        assert!(!Arc::ptr_eq(&first, &cache.files[&a].scopes));
+        assert!(Arc::ptr_eq(&copy, &cache.files[&c].scopes));
+        assert!(Arc::ptr_eq(&caller, &cache.files[&b].scopes));
+        assert!(!duplicate(&report));
+        assert_eq!(report.graph.count, 1);
+        std::fs::remove_file(&a).unwrap();
+        std::fs::rename(&c, root.join("new.rs")).unwrap();
+        let report = rescan(&mut cache);
+        assert_eq!(cache.files.len(), 2);
+        assert!(!cache.files.contains_key(&a) && !cache.files.contains_key(&c));
+        assert!(
+            report.graph.files[Path::new("b.rs")]
+                .outgoing
+                .contains_key(Path::new("new.rs"))
+        );
+        std::fs::write(&b, "fn (").unwrap();
+        let report = rescan(&mut cache);
+        assert_eq!(report.issues.len(), 1);
+        assert!(!cache.files.contains_key(&b));
+        std::fs::write(&b, "fn run() { work(); }").unwrap();
+        assert_eq!(rescan(&mut cache).graph.count, 1);
+    }
+
+    #[test]
+    fn cancelled_rescan_keeps_the_last_complete_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("demo.rs");
+        std::fs::write(&path, "fn before() {}").unwrap();
+        let mut cache = ScanCache::default();
+        let cancel = Cancellation::default();
+        scan_with_progress(tmp.path(), &cancel, Some(&mut cache), |_| {});
+        std::fs::write(&path, "fn after() {}").unwrap();
+        scan_with_progress(tmp.path(), &cancel, Some(&mut cache), |_| cancel.cancel());
+        assert_eq!(cache.files[&path].scopes[0].name, "before");
+    }
+
+    #[test]
+    fn duplicate_bodies_always_reference_the_first_file_across_batches() {
+        let tmp = tempfile::tempdir().unwrap();
+        for i in (0..30).rev() {
+            std::fs::write(
+                tmp.path().join(format!("{i:02}.rs")),
+                "fn example() {\n let a = 1;\n let b = 2;\n let c = 3;\n let d = 4;\n}",
+            )
+            .unwrap();
+        }
+        let report = scan(tmp.path(), &Cancellation::default());
+        assert_eq!(report.files, 30);
+        let duplicates: Vec<_> = report
+            .scopes
+            .iter()
+            .flat_map(|s| &s.findings)
+            .filter(|f| f.label.starts_with("Repeated interior lines"))
+            .collect();
+        assert_eq!(duplicates.len(), 29);
+        assert!(duplicates.iter().all(|f| f.label.ends_with("00.rs:1")));
+    }
+
+    #[test]
     fn scan_reports_errors_skips_generated_code_and_finds_bindings() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -1006,7 +1283,7 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(root, root.join("src/link")).unwrap();
         let mut progress = Vec::new();
-        let report = scan_with_progress(root, &Cancellation::default(), |p| progress.push(p));
+        let report = scan_with_progress(root, &Cancellation::default(), None, |p| progress.push(p));
         assert_eq!(progress, [33, 66, 99]);
         assert_eq!(
             (report.files, report.scopes.len(), report.issues.len()),

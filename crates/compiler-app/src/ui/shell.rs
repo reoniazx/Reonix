@@ -30,7 +30,7 @@ const RAIL_SECTIONS: [RailItem; 6] = [
     RailItem {
         id: "analyze-codebase",
         section: Section::Analysis,
-        label: "Analyze",
+        label: "Analysis",
         tooltip: "Codebase analysis",
         icon: LucideIcon::ScanSearch,
     },
@@ -163,6 +163,80 @@ impl Workbench {
                     }),
             )
             .child(div().flex_1())
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                Button::new("toolbar-analyze-codebase")
+                                    .small()
+                                    .ghost()
+                                    .icon(LucideIcon::ScanSearch)
+                                    .label(if self.analysis.running {
+                                        format!("Analyze · {}%", self.analysis.percent)
+                                    } else {
+                                        "Analyze".to_owned()
+                                    })
+                                    .when(
+                                        section == Section::Analysis || self.analysis.running,
+                                        |b| b.text_color(p.blue),
+                                    )
+                                    .tooltip("Codebase analysis")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.show_section(Section::Analysis, window, cx)
+                                    })),
+                            )
+                            .when(self.analysis.running, |el| {
+                                el.child(
+                                    div()
+                                        .id("analysis-progress")
+                                        .test_support()
+                                        .mx_2()
+                                        .h(px(3.))
+                                        .rounded_full()
+                                        .overflow_hidden()
+                                        .bg(p.line)
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .w(relative(self.analysis.percent as f32 / 100.))
+                                                .bg(p.blue),
+                                        ),
+                                )
+                            }),
+                    )
+                    .when(
+                        self.project.is_some()
+                            && matches!(section, Section::Analysis | Section::Graph)
+                            && (self.analysis.report.is_some() || section == Section::Graph),
+                        |el| {
+                            el.child(
+                                Button::new("rescan")
+                                    .small()
+                                    .ghost()
+                                    .icon(IconName::RefreshCw)
+                                    .when(self.analysis.report.is_none(), |b| b.label("Scan"))
+                                    .when(self.analysis.report.is_some() && !compact, |b| {
+                                        b.label("Rescan")
+                                    })
+                                    .disabled(self.analysis.running)
+                                    .tooltip("Rescan saved project files")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.analysis.report.is_some() {
+                                            this.refresh_project(cx);
+                                        }
+                                        this.analyze_project(cx);
+                                    })),
+                            )
+                        },
+                    ),
+            )
             .child(
                 Button::new("optimization")
                     .small()
@@ -625,9 +699,6 @@ impl Workbench {
                     },
                 ),
             )
-            .when(self.analysis.running, |el| {
-                el.child(mono(format!("Analyzing {}%", self.analysis.percent)).text_color(p.blue))
-            })
             .child(hint(self.status.clone(), p))
             .child(div().flex_1())
             .when(!location.is_empty(), |el| {

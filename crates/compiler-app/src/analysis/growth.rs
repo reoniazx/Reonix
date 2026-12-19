@@ -177,6 +177,93 @@ mod tests {
     #[test]
     fn parser_specific_bounds() {
         for (d, src, expected) in [
+            (Zig, "fn f() void { for (0..10) |i| { use(i); } }", "O(1)"),
+            (
+                Zig,
+                "fn f(n: usize) void { for (0..n) |i| { for (0..n) |j| { use(i,j); } } }",
+                "O(n²)",
+            ),
+            (
+                Zig,
+                "fn f(n: usize) void { var i: usize = 1; while (i < n) : (i *= 2) { use(i); } }",
+                "O(log n)",
+            ),
+            (
+                Zig,
+                "fn f(n: usize) void { while (n > 1) { n /= 2; } }",
+                "O(log n)",
+            ),
+            (
+                Zig,
+                "fn f(xs: []u8) void { std.mem.sort(u8, xs, {}, cmp); }",
+                "O(n log n)",
+            ),
+            (Zig, "fn f() void { while (active) { work(); } }", "Unknown"),
+            (
+                Kotlin,
+                "fun f(n:Int){ repeat(n) { repeat(n) { print(it) } } }",
+                "O(n²)",
+            ),
+            (Kotlin, "fun f(){ repeat(10) { print(it) } }", "O(1)"),
+            (
+                Swift,
+                "func f() { repeat { work() } while active }",
+                "Unknown",
+            ),
+            (Ruby, "def f; work while active; end", "Unknown"),
+            (
+                Kotlin,
+                "fun f(){ for(i in 0 until 10) { print(i) } }",
+                "O(1)",
+            ),
+            (Swift, "func f() { for i in 0..<10 { print(i) } }", "O(1)"),
+            (Lua, "function f() for i=1,10 do print(i) end end", "O(1)"),
+            (Ruby, "def f; for i in 1..10 do puts i end; end", "O(1)"),
+            (
+                Kotlin,
+                "fun f(){ xs.forEach { ys.forEach { print(it) } } }",
+                "O(n²)",
+            ),
+            (
+                Swift,
+                "func f() { xs.forEach { x in ys.forEach { print($0) } } }",
+                "O(n²)",
+            ),
+            (
+                Ruby,
+                "def f(n); n.times { xs.each { |x| puts x } }; end",
+                "O(n²)",
+            ),
+            (
+                Lua,
+                "function f(n) for i=1,n do for j=1,n do print(j) end end end",
+                "O(n²)",
+            ),
+            (
+                Kotlin,
+                "fun f(){ for(i in xs.sorted()) { print(i) } }",
+                "O(n log n)",
+            ),
+            (
+                Swift,
+                "func f() { for i in xs.sorted() { print(i) } }",
+                "O(n log n)",
+            ),
+            (Lua, "function f(xs) table.sort(xs) end", "O(n log n)"),
+            (
+                Ruby,
+                "def f(xs); xs.sort.each { |x| puts x }; end",
+                "O(n log n)",
+            ),
+            (Kotlin, "fun f(){ while(n>1){ n /= 2 } }", "O(log n)"),
+            (Swift, "func f() { while n > 1 { n /= 2 } }", "O(log n)"),
+            (Lua, "function f(n) while n>1 do n=n//2 end end", "O(log n)"),
+            (Ruby, "def f(n); while n>1 do n/=2 end; end", "O(log n)"),
+            (
+                Lua,
+                "function f(n) for i=1,n,0 do print(i) end end",
+                "Unknown",
+            ),
             (
                 Python,
                 "def f(xs): return [(i,j) for i in xs for j in xs]",

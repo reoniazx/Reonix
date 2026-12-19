@@ -280,15 +280,38 @@ impl Workbench {
                     ),
             )
             .child(
-                div().flex_1().min_h_0().pt_3().child(
-                    Editor::new(&self.editor)
-                        .size_full()
-                        .text_size(px(f32::from(self.settings.editor_font_size)))
-                        .font_family("Menlo")
-                        .appearance(self.settings.background == BackgroundPreference::Opaque)
-                        .bordered(false)
-                        .aria_label(format!("{} source code", self.language.name())),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .pt_3()
+                    .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        if event.button == MouseButton::Left
+                            && this
+                                .editor
+                                .read(cx)
+                                .input_bounds()
+                                .contains(&event.position)
+                        {
+                            this.begin_code_selection(cx);
+                        }
+                    }))
+                    .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, _| {
+                        let key = &event.keystroke;
+                        if key.modifiers.shift
+                            || (key.key == "a" && (key.modifiers.platform || key.modifiers.control))
+                        {
+                            this.selection_inspection.selection_gesture = true;
+                        }
+                    }))
+                    .child(
+                        Editor::new(&self.editor)
+                            .size_full()
+                            .text_size(px(f32::from(self.settings.editor_font_size)))
+                            .font_family("Menlo")
+                            .appearance(self.settings.background == BackgroundPreference::Opaque)
+                            .bordered(false)
+                            .aria_label(format!("{} source code", self.language.name())),
+                    ),
             )
             .when(self.pipeline_visible, |el| {
                 el.child(
@@ -2447,20 +2470,15 @@ impl Render for Workbench {
                 },
             )
             .key_context("Reonix")
-            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
+            .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, _, cx| {
                 if event.button == MouseButton::Left {
-                    this.selection_inspection.mouse_down = true;
-                }
-            }))
-            .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, _, _| {
-                if event.button == MouseButton::Left {
-                    this.selection_inspection.mouse_down = false;
+                    this.finish_pointer_gesture(cx);
                 }
             }))
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| {
-                    this.selection_inspection.mouse_down = false;
+                cx.listener(|this, _, _, cx| {
+                    this.finish_pointer_gesture(cx);
                 }),
             )
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {

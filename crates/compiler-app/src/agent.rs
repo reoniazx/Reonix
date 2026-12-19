@@ -127,10 +127,15 @@ fn arguments<T: DeserializeOwned>(value: Value) -> Result<T> {
     serde_json::from_value(value).context("Invalid tool arguments")
 }
 
-fn call(name: &str, args: Value, cancel: &Cancellation) -> Result<Value> {
+fn call(
+    name: &str,
+    args: Value,
+    cancel: &Cancellation,
+    cache: Option<&mut crate::analysis::ScanCache>,
+) -> Result<Value> {
     ensure!(!cancel.is_cancelled(), "Cancelled");
     let result = match name {
-        "analyze_project" => static_analysis::analyze(arguments(args)?, cancel),
+        "analyze_project" => static_analysis::analyze(arguments(args)?, cancel, cache),
         "inspect_code" => static_analysis::inspect(arguments(args)?, cancel),
         "run_lab" => performance::run(arguments(args)?, cancel),
         "list_lab_runs" => performance::list(arguments(args)?),
@@ -198,7 +203,7 @@ fn execute(name: String, args: Value) -> Result<Value> {
     let result = std::thread::Builder::new()
         .name("agent-tool".into())
         .stack_size(STACK_SIZE)
-        .spawn(move || call(&name, args, &Cancellation::default()))?
+        .spawn(move || call(&name, args, &Cancellation::default(), None))?
         .join()
         .map_err(|_| anyhow::anyhow!("Agent tool panicked"))??;
     Ok(result)

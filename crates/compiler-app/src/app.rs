@@ -119,7 +119,7 @@ enum Message {
     LabProgress(String),
     LabCompleted(PathBuf, Box<Result<LabResult, String>>),
     AnalysisProgress(u64, u8),
-    Analyzed(u64, crate::analysis::Report),
+    Analyzed(u64, crate::analysis::Report, crate::analysis::ScanCache),
     SelectionInspected(u64, Box<crate::analysis::SelectionReport>),
     SelectionMachine(u64, Result<Vec<crate::analysis::MachineRow>, String>),
     RustCompiled(u64, Result<Box<rust::Compilation>, String>),
@@ -1149,11 +1149,14 @@ impl Workbench {
                     self.analysis.percent = percent;
                     changed = true;
                 }
-                Message::Analyzed(generation, report) if generation == self.project_generation => {
+                Message::Analyzed(generation, report, cache)
+                    if generation == self.project_generation =>
+                {
                     self.analysis.running = false;
                     self.analysis.percent = 100;
                     self.analysis.issues = report.scopes.is_empty() && !report.issues.is_empty();
                     self.analysis.query = self.analysis_search.read(cx).value().to_string();
+                    self.analysis.cache = cache;
                     self.analysis.report = Some(report);
                     self.analysis.sort();
                     changed = true;
@@ -1962,6 +1965,7 @@ impl Workbench {
                 .map(|r| r.languages)
                 .or_else(|| self.analysis.previous.take());
             self.analysis = crate::analysis::Browser {
+                cache: std::mem::take(&mut self.analysis.cache),
                 visible: self.analysis.visible,
                 graph_visible: self.analysis.graph_visible,
                 graph_focus: self.analysis.graph_focus.take(),
@@ -2109,21 +2113,27 @@ impl Workbench {
             let root = project.root.clone();
             let generation = self.project_generation;
             let cancel = self.analysis.cancel.clone();
+            let mut cache = std::mem::take(&mut self.analysis.cache);
             let sender = self.sender.clone();
             let worker = thread::Builder::new()
                 .stack_size(32 * 1024 * 1024)
                 .spawn(move || {
-                    let report = std::panic::catch_unwind(|| {
-                        crate::analysis::scan_with_progress(&root, &cancel, |percent| {
-                            let _ = sender.send(Message::AnalysisProgress(generation, percent));
-                        })
-                    })
+                    let report = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        crate::analysis::scan_with_progress(
+                            &root,
+                            &cancel,
+                            Some(&mut cache),
+                            |percent| {
+                                let _ = sender.send(Message::AnalysisProgress(generation, percent));
+                            },
+                        )
+                    }))
                     .unwrap_or_else(|_| crate::analysis::Report {
                         issues: vec!["Analysis stopped while parsing a file".into()],
                         ..Default::default()
                     });
                     if !cancel.is_cancelled() {
-                        let _ = sender.send(Message::Analyzed(generation, report));
+                        let _ = sender.send(Message::Analyzed(generation, report, cache));
                     }
                 });
             if let Err(error) = worker {

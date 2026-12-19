@@ -1,5 +1,6 @@
 use super::*;
 use crate::analysis::{Scope, SelectionReport, can_generate_machine};
+use gpui_kit::component::input::RopeExt;
 use gpui_kit::component::tooltip::Tooltip;
 
 fn metric(label: &'static str, value: String, color: Hsla, p: Palette) -> Div {
@@ -24,6 +25,46 @@ fn active_scope(report: &SelectionReport, view: SelectionView) -> Option<&Scope>
         SelectionView::Selection => report.summary.as_ref().ok(),
         SelectionView::Function => report.function.as_ref(),
         SelectionView::Machine => None,
+    }
+}
+
+fn paint_inspection_backdrop(
+    editor: &gpui_kit::component::input::EditorState,
+    bounds: Bounds<Pixels>,
+    p: Palette,
+    window: &mut Window,
+) {
+    // GPUI has no backdrop filter. Blur the visible line silhouettes
+    // over an opaque base so sharp glyphs never bleed through.
+
+    let mask = bounds.intersect(&editor.input_bounds());
+    if mask.size.width > px(0.) && mask.size.height > px(0.) {
+        window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
+            let text = editor.text();
+            let shadow = BoxShadow::new(px(0.), px(0.), p.text.alpha(0.09)).blur_radius(px(14.));
+            for row in editor
+                .visible_row_range()
+                .unwrap_or_default()
+                .take_while(|&row| row < text.lines_len())
+            {
+                let range = text.line_start_offset(row)..text.line_end_offset(row);
+                if range.is_empty() {
+                    continue;
+                }
+                if let Some(mut line) = editor.range_to_bounds(&range)
+                    && line.size.width > px(0.)
+                    && line.intersects(&mask)
+                {
+                    line.origin.y += line.size.height * 0.3;
+                    line.size.height *= 0.4;
+                    window.paint_drop_shadows(
+                        line,
+                        Default::default(),
+                        std::slice::from_ref(&shadow),
+                    );
+                }
+            }
+        });
     }
 }
 
@@ -53,6 +94,15 @@ impl Workbench {
         let y = (caret.bottom() + px(8.))
             .min(viewport.height - height - px(36.))
             .max(px(58.));
+        let preferred = inspection.position.unwrap_or(point(x, y));
+        let origin = point(
+            preferred.x.clamp(px(12.), viewport.width - width - px(12.)),
+            preferred
+                .y
+                .clamp(px(58.), viewport.height - height - px(36.)),
+        );
+        let view = cx.weak_entity();
+        let source_editor = self.editor.clone();
         let report = inspection.report.as_deref();
         let range = if let Some(report) = report {
             format!(
@@ -77,13 +127,52 @@ impl Workbench {
             .flex()
             .flex_col()
             .rounded_lg()
-            .bg(p.panel)
+            .bg(p.panel.alpha(1.))
             .border_1()
             .border_color(p.line)
             .shadow_lg()
             .overflow_hidden()
             .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        paint_inspection_backdrop(source_editor.read(cx), bounds, p, window);
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                            if phase.capture() && event.pressed_button == Some(MouseButton::Left) {
+                                let _ = view.update(cx, |this, cx| {
+                                    let inspection = &mut this.selection_inspection;
+                                    if let Some(offset) = inspection.drag_offset {
+                                        inspection.position = Some(event.position - offset);
+                                        cx.notify();
+                                    }
+                                });
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(
                 div()
+                    .id("selection-drag-handle")
+                    .test_support()
+                    .cursor(if inspection.drag_offset.is_some() {
+                        CursorStyle::ClosedHand
+                    } else {
+                        CursorStyle::OpenHand
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            if event.position.x > origin.x + width - px(40.) {
+                                return;
+                            }
+                            this.selection_inspection.drag_offset = Some(event.position - origin);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
                     .flex_none()
                     .px_3()
                     .pt_3()
@@ -127,14 +216,9 @@ impl Workbench {
                     .child(div().size(px(7.)).rounded_full().bg(p.blue))
                     .child("Analyzing syntax and control flow…"),
             );
-            return deferred(
-                anchored()
-                    .position(point(x, y))
-                    .snap_to_window()
-                    .child(popup),
-            )
-            .with_priority(20)
-            .into_any_element();
+            return deferred(anchored().position(origin).snap_to_window().child(popup))
+                .with_priority(20)
+                .into_any_element();
         };
         let current = inspection.view;
         popup = popup.child(
@@ -267,14 +351,9 @@ impl Workbench {
                 .into_any_element()
         };
         popup = popup.child(div().flex_1().min_h_0().flex().flex_col().child(body));
-        deferred(
-            anchored()
-                .position(point(x, y))
-                .snap_to_window()
-                .child(popup),
-        )
-        .with_priority(20)
-        .into_any_element()
+        deferred(anchored().position(origin).snap_to_window().child(popup))
+            .with_priority(20)
+            .into_any_element()
     }
 
     fn selection_metrics(

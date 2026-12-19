@@ -1,14 +1,20 @@
 use super::*;
 use gpui_kit::component::tooltip::Tooltip;
 
-fn stat_pill(label: &'static str, value: impl Into<SharedString>, color: Hsla, p: Palette) -> Div {
+const BINDINGS_WIDTH: f32 = 82.;
+const COMPLEXITY_WIDTH: f32 = 96.;
+
+fn count(n: usize) -> String {
+    if n < 1000 {
+        n.to_string()
+    } else {
+        format!("{},{:03}", count(n / 1000), n % 1000)
+    }
+}
+
+fn metric(label: &'static str, value: impl Into<SharedString>, color: Hsla, p: Palette) -> Div {
     div()
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .bg(p.panel)
-        .border_1()
-        .border_color(p.line)
+        .flex_none()
         .flex()
         .items_center()
         .gap_1p5()
@@ -50,6 +56,7 @@ impl Workbench {
                             .gap_2()
                             .child(
                                 div()
+                                    .flex_none()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(if self.analysis.graph_visible {
@@ -66,12 +73,6 @@ impl Workbench {
                                 |el, name| {
                                     el.child(
                                         div()
-                                            .px_2()
-                                            .py_0p5()
-                                            .rounded_sm()
-                                            .bg(p.background)
-                                            .border_1()
-                                            .border_color(p.line)
                                             .text_size(px(11.))
                                             .text_color(p.muted)
                                             .truncate()
@@ -80,29 +81,31 @@ impl Workbench {
                                 },
                             ),
                     )
+                    .when_some(
+                        self.analysis
+                            .report
+                            .as_ref()
+                            .filter(|_| !self.analysis.graph_visible),
+                        |el, report| {
+                            let bindings: usize = report.scopes.iter().map(|s| s.bindings).sum();
+                            let loops: usize = report.scopes.iter().map(|s| s.loops).sum();
+                            el.child(
+                                div().flex().items_center().gap_4().children(
+                                    [
+                                        ("Files", report.files),
+                                        ("Lines", report.lines),
+                                        ("Bindings", bindings),
+                                        ("Loops", loops),
+                                    ]
+                                    .into_iter()
+                                    .map(|(label, n)| metric(label, count(n), p.text, p)),
+                                ),
+                            )
+                        },
+                    )
                     .when(self.dirty(), |el| {
                         el.child(hint("Unsaved edits excluded", p))
-                    })
-                    .child(
-                        Button::new("rescan")
-                            .small()
-                            .outline()
-                            .icon(IconName::RefreshCw)
-                            .disabled(self.analysis.running)
-                            .label(if self.analysis.running {
-                                format!("Scanning {}%", self.analysis.percent)
-                            } else if self.analysis.report.is_some() {
-                                "Rescan".to_owned()
-                            } else {
-                                "Analyze".to_owned()
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if this.analysis.report.is_some() {
-                                    this.refresh_project(cx);
-                                }
-                                this.analyze_project(cx);
-                            })),
-                    ),
+                    }),
             );
         let Some(report) = &self.analysis.report else {
             return panel
@@ -115,28 +118,12 @@ impl Workbench {
                         .justify_center()
                         .gap_2()
                         .p_6()
-                        .when(self.analysis.running, |el| {
-                            el.child(
-                                div().text_size(px(14.)).child(format!(
-                                    "Analyzing codebase · {}%",
-                                    self.analysis.percent
-                                )),
-                            )
-                            .child(
-                                div().w(px(240.)).h(px(4.)).bg(p.line).child(
-                                    div()
-                                        .h_full()
-                                        .w(relative(self.analysis.percent as f32 / 100.))
-                                        .bg(p.blue),
-                                ),
-                            )
-                        })
                         .when(!self.analysis.running, |el| {
                             el.child(hint(
                                 if self.analysis.graph_visible {
-                                    "Click Analyze to build the file graph."
+                                    "Click Scan in the title bar to build the file graph."
                                 } else {
-                                    "Click Analyze to scan saved project files."
+                                    "Click Analyze in the title bar to scan saved project files."
                                 },
                                 p,
                             ))
@@ -149,8 +136,6 @@ impl Workbench {
                 .child(self.file_graph(report, p, cx))
                 .into_any_element();
         }
-        let bindings: usize = report.scopes.iter().map(|s| s.bindings).sum();
-        let loops: usize = report.scopes.iter().map(|s| s.loops).sum();
         let active_tab = if self.analysis.issues {
             2
         } else if self.analysis.overview {
@@ -158,29 +143,6 @@ impl Workbench {
         } else {
             0
         };
-        panel = panel.child(
-            div()
-                .px_4()
-                .py_2()
-                .flex_none()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .bg(p.background)
-                .border_b_1()
-                .border_color(p.line)
-                .child(stat_pill("Files", report.files.to_string(), p.text, p))
-                .child(stat_pill("Lines", report.lines.to_string(), p.text, p))
-                .child(stat_pill(
-                    "Scopes",
-                    report.scopes.len().to_string(),
-                    p.text,
-                    p,
-                ))
-                .child(stat_pill("Bindings", bindings.to_string(), p.blue, p))
-                .child(stat_pill("Loops", loops.to_string(), p.text, p)),
-        );
         panel = panel.child(
             div()
                 .px_4()
@@ -196,18 +158,15 @@ impl Workbench {
                     div()
                         .flex()
                         .items_center()
-                        .gap_0p5()
-                        .p_0p5()
-                        .rounded_md()
-                        .bg(p.background)
-                        .border_1()
-                        .border_color(p.line)
+                        .gap_2()
                         .child(
                             Button::new("analysis-scopes-tab")
                                 .xsmall()
                                 .ghost()
-                                .label(format!("Scopes ({})", report.scopes.len()))
-                                .when(active_tab == 0, |b| b.text_color(p.blue).bg(p.panel))
+                                .label(format!("Scopes ({})", count(report.scopes.len())))
+                                .when(active_tab == 0, |b| {
+                                    b.text_color(p.blue).bg(p.blue.alpha(0.10))
+                                })
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.analysis.overview = false;
                                     this.analysis.issues = false;
@@ -219,7 +178,9 @@ impl Workbench {
                                 .xsmall()
                                 .ghost()
                                 .label(format!("Languages ({})", report.languages.len()))
-                                .when(active_tab == 1, |b| b.text_color(p.blue).bg(p.panel))
+                                .when(active_tab == 1, |b| {
+                                    b.text_color(p.blue).bg(p.blue.alpha(0.10))
+                                })
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.analysis.overview = true;
                                     this.analysis.issues = false;
@@ -231,9 +192,10 @@ impl Workbench {
                                 Button::new("analysis-issues")
                                     .xsmall()
                                     .ghost()
-                                    .label(format!("Issues ({})", report.issues.len()))
-                                    .when(active_tab == 2, |b| b.text_color(p.amber).bg(p.panel))
-                                    .when(active_tab != 2, |b| b.text_color(p.amber))
+                                    .label(format!("Issues ({})", count(report.issues.len())))
+                                    .when(active_tab == 2, |b| {
+                                        b.text_color(p.blue).bg(p.blue.alpha(0.10))
+                                    })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.analysis.issues = true;
                                         this.analysis.overview = false;
@@ -258,40 +220,20 @@ impl Workbench {
                 })
                 .child(div().flex_1())
                 .when(active_tab == 0, |el| {
-                    el.child(hint(format!("{} shown", self.analysis.filtered.len()), p).flex_none())
-                        .child(
-                            Input::new(&self.analysis_search)
-                                .small()
-                                .w(px(260.))
-                                .h(px(28.)),
+                    el.when(self.analysis.filtered.len() != report.scopes.len(), |el| {
+                        el.child(
+                            hint(format!("{} shown", count(self.analysis.filtered.len())), p)
+                                .flex_none(),
                         )
+                    })
+                    .child(
+                        Input::new(&self.analysis_search)
+                            .small()
+                            .w(px(260.))
+                            .h(px(28.)),
+                    )
                 }),
         );
-        let unsupported = report
-            .languages
-            .keys()
-            .copied()
-            .filter(|lang| {
-                crate::analysis::big_o_unsupported(lang)
-                    && (active_tab != 0
-                        || self.analysis.language.is_none_or(|filter| filter == *lang))
-            })
-            .collect::<Vec<_>>();
-        if !unsupported.is_empty() {
-            let languages = unsupported.join(", ");
-            let warning = format!(
-                "Big O analysis is not yet supported for {languages}. Other code metrics are available."
-            );
-            panel = panel.child(
-                div()
-                    .flex_none()
-                    .px_4()
-                    .py_1()
-                    .text_color(p.amber)
-                    .text_size(px(12.))
-                    .child(warning),
-            );
-        }
         if self.analysis.issues {
             return panel
                 .child(
@@ -308,11 +250,10 @@ impl Workbench {
                             div()
                                 .px_3()
                                 .py_2()
-                                .rounded_md()
-                                .bg(p.panel)
-                                .border_1()
-                                .border_color(p.line)
-                                .child(mono(error.clone()).text_size(px(11.)).text_color(p.amber))
+                                .flex_none()
+                                .border_b_1()
+                                .border_color(p.line.alpha(0.5))
+                                .child(mono(error.clone()).text_size(px(12.)).text_color(p.text))
                         })),
                 )
                 .into_any_element();
@@ -389,7 +330,7 @@ impl Workbench {
                                         .flex()
                                         .items_center()
                                         .gap_1()
-                                        .child(mono(n.to_string()))
+                                        .child(mono(count(n)))
                                         .when(delta != 0, |el| {
                                             el.child(hint(format!("{delta:+}"), p))
                                         })
@@ -440,6 +381,14 @@ impl Workbench {
                         let row = &report.scopes[i];
                         let path = format!("{}:{}", row.file.display(), row.start);
                         let full = format!("{} · {path}", row.name);
+                        let filename = row.file.file_name().unwrap_or_default().to_string_lossy();
+                        let location =
+                            match row.file.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+                                Some(dir) => {
+                                    format!("{filename}:{}  ·  {}", row.start, dir.display())
+                                }
+                                None => path,
+                            };
                         div()
                             .id(("scope-row", i))
                             .test_support()
@@ -448,10 +397,11 @@ impl Workbench {
                             .flex()
                             .flex_col()
                             .justify_center()
-                            .h(px(58.))
+                            .h(px(54.))
+                            .gap_1()
                             .px_3()
                             .border_b_1()
-                            .border_color(p.line)
+                            .border_color(p.line.alpha(0.45))
                             .hover(|el| el.bg(p.blue.alpha(0.08)))
                             .when(i == this.analysis.selected, |el| el.bg(p.blue.alpha(0.14)))
                             .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
@@ -470,17 +420,20 @@ impl Workbench {
                                             .flex_1()
                                             .min_w_0()
                                             .truncate()
-                                            .font_weight(FontWeight::SEMIBOLD),
+                                            .font_weight(FontWeight::MEDIUM),
                                     )
                                     .child(
-                                        mono(format!("{}", row.bindings))
+                                        mono(count(row.bindings))
+                                            .w(px(BINDINGS_WIDTH))
+                                            .text_right()
                                             .flex_none()
-                                            .text_color(p.blue),
+                                            .text_color(p.muted),
                                     )
                                     .child(
                                         mono(row.complexity())
                                             .flex_none()
-                                            .min_w(px(84.))
+                                            .w(px(COMPLEXITY_WIDTH))
+                                            .truncate()
                                             .text_right()
                                             .text_color(if row.needs_review() {
                                                 p.amber
@@ -489,7 +442,7 @@ impl Workbench {
                                             }),
                                     ),
                             )
-                            .child(hint(path, p).truncate())
+                            .child(hint(location, p).truncate())
                     })
                     .collect()
             }),
@@ -514,19 +467,13 @@ impl Workbench {
                     .bg(p.background)
                     .border_b_1()
                     .border_color(p.line)
-                    .child(hint("Sort by", p).flex_1())
+                    .child(hint("Scope", p).flex_1().min_w_0().truncate())
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_0p5()
-                            .p_0p5()
-                            .rounded_md()
-                            .bg(p.panel)
-                            .border_1()
-                            .border_color(p.line)
-                            .children(["Bindings", "Loop O"].into_iter().enumerate().map(
-                                |(i, label)| {
+                        div().flex().items_center().gap_2().children(
+                            ["Bindings", "Big O"]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, label)| {
                                     let active = by_bindings == (i == 0);
                                     let label = if active {
                                         format!(
@@ -536,34 +483,46 @@ impl Workbench {
                                     } else {
                                         label.to_owned()
                                     };
-                                    Button::new(("scope-order", i))
-                                        .ghost()
-                                        .xsmall()
-                                        .label(label)
-                                        .tooltip(if active {
-                                            if sort_ascending {
-                                                "Ascending · Click for descending"
-                                            } else {
-                                                "Descending · Click for ascending"
-                                            }
-                                        } else if i == 0 {
-                                            "Sort by binding count"
+                                    div()
+                                        .flex()
+                                        .justify_end()
+                                        .w(px(if i == 0 {
+                                            BINDINGS_WIDTH
                                         } else {
-                                            "Sort by estimated loop complexity"
-                                        })
-                                        .when(active, |b| b.text_color(p.blue).bg(p.background))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if this.analysis.by_bindings == (i == 0) {
-                                                this.analysis.sort_ascending =
-                                                    !this.analysis.sort_ascending;
-                                            } else {
-                                                this.analysis.by_bindings = i == 0;
-                                            }
-                                            this.analysis.sort();
-                                            cx.notify();
+                                            COMPLEXITY_WIDTH
                                         }))
-                                },
-                            )),
+                                        .child(
+                                            Button::new(("scope-order", i))
+                                                .ghost()
+                                                .xsmall()
+                                                .label(label)
+                                                .tooltip(if active {
+                                                    if sort_ascending {
+                                                        "Ascending · Click for descending"
+                                                    } else {
+                                                        "Descending · Click for ascending"
+                                                    }
+                                                } else if i == 0 {
+                                                    "Sort by binding count"
+                                                } else {
+                                                    "Sort by estimated loop complexity"
+                                                })
+                                                .when(active, |b| {
+                                                    b.text_color(p.blue).bg(p.blue.alpha(0.10))
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if this.analysis.by_bindings == (i == 0) {
+                                                        this.analysis.sort_ascending =
+                                                            !this.analysis.sort_ascending;
+                                                    } else {
+                                                        this.analysis.by_bindings = i == 0;
+                                                    }
+                                                    this.analysis.sort();
+                                                    cx.notify();
+                                                })),
+                                        )
+                                }),
+                        ),
                     ),
             )
             .child(div().flex_1().min_h_0().child(list));
@@ -592,35 +551,51 @@ impl Workbench {
                         let f = &scope.findings[i];
                         let file = detail_file.clone();
                         let line = f.line;
-                        let code = f.code.clone();
+                        let code = format!("{}\n{}", f.label, f.code);
                         div()
                             .id(("finding", i))
                             .test_support()
                             .cursor_pointer()
                             .w_full()
                             .px_4()
-                            .h(px(54.))
+                            .h(px(56.))
                             .flex()
-                            .flex_col()
-                            .justify_center()
+                            .items_center()
+                            .gap_3()
                             .border_b_1()
-                            .border_color(p.line)
+                            .border_color(p.line.alpha(0.45))
                             .hover(|el| el.bg(p.blue.alpha(0.08)))
                             .tooltip(move |window, cx| Tooltip::new(code.clone()).build(window, cx))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_at(file.clone(), Some(line), window, cx)
                             }))
                             .child(
-                                div()
-                                    .text_color(if f.attention { p.amber } else { p.blue })
-                                    .truncate()
-                                    .child(format!("L{line}    {}", f.label)),
-                            )
-                            .child(
-                                mono(f.code.clone())
+                                mono(format!("L{line}"))
                                     .text_size(px(11.))
                                     .text_color(p.muted)
-                                    .truncate(),
+                                    .w(px(56.))
+                                    .flex_none()
+                                    .text_right(),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_color(if f.attention { p.amber } else { p.text })
+                                            .truncate()
+                                            .child(f.label.clone()),
+                                    )
+                                    .child(
+                                        mono(f.code.clone())
+                                            .text_size(px(11.))
+                                            .text_color(p.muted)
+                                            .truncate(),
+                                    ),
                             )
                     })
                     .collect()
@@ -768,39 +743,40 @@ impl Workbench {
                     .child(
                         div()
                             .flex()
+                            .gap_x_4()
+                            .gap_y_1()
                             .flex_wrap()
-                            .gap_1p5()
-                            .child(stat_pill(
+                            .child(metric(
                                 "Bindings",
                                 if scope.language == "Rust" {
                                     format!("{} ({} mut)", scope.bindings, scope.mutable)
                                 } else {
                                     scope.bindings.to_string()
                                 },
-                                p.blue,
+                                p.text,
                                 p,
                             ))
-                            .child(stat_pill("Branches", scope.branches.to_string(), p.text, p))
-                            .child(stat_pill("Calls", scope.calls.to_string(), p.text, p))
-                            .child(stat_pill(
+                            .child(metric("Branches", scope.branches.to_string(), p.text, p))
+                            .child(metric("Calls", scope.calls.to_string(), p.text, p))
+                            .child(metric(
                                 "Loops",
-                                format!("{} (d{})", scope.loops, scope.depth),
-                                if scope.depth > 1 { p.amber } else { p.text },
+                                format!("{} (depth {})", scope.loops, scope.depth),
+                                p.text,
                                 p,
                             ))
-                            .child(stat_pill(
+                            .child(metric(
                                 "Decision",
                                 (1 + scope.loops + scope.branches).to_string(),
                                 p.text,
                                 p,
                             ))
-                            .child(stat_pill(
-                                "Est. loop O",
+                            .child(metric(
+                                "Est. Big O",
                                 scope.complexity(),
                                 if scope.needs_review() {
                                     p.amber
                                 } else {
-                                    p.green
+                                    p.text
                                 },
                                 p,
                             )),
@@ -821,19 +797,14 @@ impl Workbench {
                         div()
                             .flex()
                             .items_center()
-                            .gap_0p5()
-                            .p_0p5()
-                            .rounded_md()
-                            .bg(p.panel)
-                            .border_1()
-                            .border_color(p.line)
+                            .gap_2()
                             .child(
                                 Button::new("scope-findings-tab")
                                     .xsmall()
                                     .ghost()
                                     .label(format!("Findings ({})", scope.findings.len()))
                                     .when(!self.analysis.links, |b| {
-                                        b.text_color(p.blue).bg(p.background)
+                                        b.text_color(p.blue).bg(p.blue.alpha(0.10))
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.analysis.links = false;
@@ -846,7 +817,7 @@ impl Workbench {
                                     .ghost()
                                     .label("Calls & imports")
                                     .when(self.analysis.links, |b| {
-                                        b.text_color(p.blue).bg(p.background)
+                                        b.text_color(p.blue).bg(p.blue.alpha(0.10))
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.analysis.links = true;

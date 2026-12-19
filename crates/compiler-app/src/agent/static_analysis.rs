@@ -73,11 +73,18 @@ fn detail(scope: &analysis::Scope) -> Value {
     })
 }
 
-pub(super) fn analyze(args: AnalyzeArgs, cancel: &Cancellation) -> Result<Value> {
+pub(super) fn analyze(
+    args: AnalyzeArgs,
+    cancel: &Cancellation,
+    cache: Option<&mut analysis::ScanCache>,
+) -> Result<Value> {
     page(args.limit, args.offset, 0)?;
     let root = args.root.canonicalize().context("Project directory")?;
     ensure!(root.is_dir(), "root must be a directory");
-    let report = analysis::scan(&root, cancel);
+    let report = match cache {
+        Some(cache) => analysis::scan_with_progress(&root, cancel, Some(cache), |_| {}),
+        None => analysis::scan(&root, cancel),
+    };
     ensure!(!cancel.is_cancelled(), "Scan cancelled");
     let query = args.query.as_deref().unwrap_or_default().to_lowercase();
     let ranking = args.sort.unwrap_or(Ranking::Review);
@@ -123,7 +130,7 @@ pub(super) fn analyze(args: AnalyzeArgs, cancel: &Cancellation) -> Result<Value>
         })
         .collect::<Vec<_>>();
     let languages: Vec<_> = report.languages.iter().map(|(name, t)| {
-        json!({"language":name,"big_o_supported":!analysis::big_o_unsupported(name),"files":t.files,"functions":t.functions,"reviews":t.alerts})
+        json!({"language":name,"big_o_supported":true,"files":t.files,"functions":t.functions,"reviews":t.alerts})
     }).collect();
     Ok(json!({
         "root":root, "files":report.files,"lines":report.lines,"languages":languages,

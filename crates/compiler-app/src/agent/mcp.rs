@@ -51,9 +51,10 @@ fn tool_result(result: Result<Value>) -> Value {
 }
 
 fn worker(jobs: mpsc::Receiver<Job>, pending: Pending) -> Result<()> {
+    let mut cache = crate::analysis::ScanCache::default();
     for job in jobs {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            call(&job.name, job.arguments, &job.cancel)
+            call(&job.name, job.arguments, &job.cancel, Some(&mut cache))
         }))
         .unwrap_or_else(|_| Err(anyhow::anyhow!("Tool panicked")));
         // Removal and the cancellation check share the lock, so late cancellation

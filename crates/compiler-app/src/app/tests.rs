@@ -114,6 +114,35 @@ fn startup_is_empty_and_can_import_and_analyze_a_project(cx: &mut TestAppContext
         assert!(window.find("empty-editor").visible());
         assert!(!view.read(cx).analysis.running);
         assert!(view.read(cx).analysis.report.is_none());
+        assert!(
+            window
+                .within("title-bar")
+                .find("toolbar-analyze-codebase")
+                .visible()
+        );
+        assert!(
+            window
+                .within("activity-rail")
+                .find("analyze-codebase")
+                .visible()
+        );
+        window.click("toolbar-analyze-codebase", cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .within("title-bar")
+                .find("analysis-progress")
+                .visible()
+        );
+        window.click("section-editor", cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .within("title-bar")
+                .find("analysis-progress")
+                .visible()
+        );
+        assert!(window.find("inspector-toggle").bounds().right() <= window.viewport_size().width);
         window.click("analyze-codebase", cx);
     })
     .expect("analyze from empty editor");
@@ -122,6 +151,8 @@ fn startup_is_empty_and_can_import_and_analyze_a_project(cx: &mut TestAppContext
         assert!(view.read(cx).analysis.visible);
         assert!(!view.read(cx).document_open);
         window.render_frame(cx);
+        assert!(window.try_find("analysis-progress").is_none());
+        assert!(window.within("title-bar").find("rescan").visible());
         window.click(("project-entry", 1usize), cx);
     })
     .expect("open source from project");
@@ -716,6 +747,13 @@ fn dragging_code_opens_a_nonmodal_inspection_popup(cx: &mut TestAppContext) {
                 editor.range_to_bounds(&(end..end)).unwrap().center(),
             )
         };
+        view.update(cx, |this, cx| {
+            this.select_line(2, window, cx);
+            this.tick(window, cx);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(380));
+        view.update(cx, |this, cx| this.tick(window, cx));
+        assert!(!view.read(cx).selection_inspection.visible);
         window.drag(from, to, cx);
         let selected = view.read(cx).editor.read(cx).selected_range();
         assert_eq!(selected, start..end);
@@ -738,6 +776,24 @@ fn dragging_code_opens_a_nonmodal_inspection_popup(cx: &mut TestAppContext) {
         assert_eq!(report.function.as_ref().unwrap().complexity(), "O(n²)");
         assert_eq!(this.editor.read(cx).selected_range(), start..end);
         assert!(!this.dirty());
+        let before = popup.bounds().origin;
+        let handle = window.find("selection-drag-handle").bounds().center();
+        let delta = point(
+            if before.x > px(100.) {
+                px(-70.)
+            } else {
+                px(70.)
+            },
+            px(0.),
+        );
+        window.drag(handle, handle + delta, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("selection-popup").bounds().origin,
+            before + delta
+        );
+        assert!(view.read(cx).selection_inspection.drag_offset.is_none());
+        assert_eq!(view.read(cx).editor.read(cx).selected_range(), start..end);
         window.click("selection-function-tab", cx);
         assert!(view.read(cx).selection_inspection.view == super::SelectionView::Function);
         window.render_frame(cx);
