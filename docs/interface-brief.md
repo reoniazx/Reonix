@@ -1,4 +1,4 @@
-# RustPiler workspace
+# Reonix workspace
 
 Visitor mode: Operate. Primary user: compiler developer on an Apple Silicon Mac. User-approved direction: native debugger workspace, pinned by the supplied Mini-workbench screenshot. Code-first implementation; no shipping raster assets.
 

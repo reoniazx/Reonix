@@ -1,4 +1,5 @@
 //! One explicit launch per capture. Keep build, timing and heap logging separate.
+mod managed;
 use crate::{
     native::{self, Captured, Stream},
     rust,
@@ -13,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Mode {
     Cpu,
     Heap,
@@ -26,17 +27,29 @@ pub struct View {
     pub active: Option<Mode>,
     pub result: Option<Result<Report, String>>,
     pub focus: usize,
+    pub previous: Vec<(String, String)>,
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Report {
     pub mode: Mode,
     pub target: String,
     pub metrics: Vec<(String, String)>,
     pub graph: Graph,
     pub note: String,
+    #[serde(default)]
+    pub heap_history: Vec<HeapPoint>,
 }
 
-#[derive(Default)]
+/// Native heap event buckets retain the ending live bytes and the bucket peak.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct HeapPoint {
+    pub events: u64,
+    pub live: u64,
+    pub peak: u64,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Frame {
     pub name: String,
     pub weight: u64,
@@ -45,8 +58,10 @@ pub struct Frame {
     pub parent: usize,
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Graph {
     pub frames: Vec<Frame>,
+    #[serde(skip)]
     index: HashMap<(usize, String), usize>,
 }
 
@@ -232,63 +247,166 @@ pub fn capture(
     } else {
         binary.context("Compile a program first")?.to_owned()
     };
-    ensure!(!token.is_cancelled(), "Capture cancelled");
-    let mut report = Report {
-        mode,
-        target: executable
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned(),
-        metrics: vec![],
-        graph: Graph::new(),
-        note: String::new(),
-    };
-    if root.is_some() {
-        report
-            .target
-            .push_str(if release { " · Release" } else { " · Dev" });
+    let mut command = launch.unwrap_or_else(|| Command::new(&executable));
+    if let Some(root) = root {
+        command.current_dir(root);
+    } else if command.get_current_dir().is_none() {
+        command.current_dir(executable.parent().unwrap_or(Path::new(".")));
     }
-    if let Some((d, path)) = external {
-        report.target = format!(
+    let target = if let Some((d, path)) = external {
+        format!(
             "{} · {}",
             d.name(),
             path.file_name().unwrap_or_default().to_string_lossy()
-        );
+        )
+    } else if root.is_some() {
+        format!(
+            "{} · {}",
+            executable.file_name().unwrap_or_default().to_string_lossy(),
+            if release { "Release" } else { "Dev" }
+        )
+    } else {
+        executable
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    };
+    capture_command(
+        mode,
+        &command,
+        target,
+        dir.path(),
+        Duration::from_secs(30),
+        None,
+        token,
+        output,
+    )
+}
+
+/// Profile an already prepared command without rebuilding inside the measurement.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Context is shared by standalone and lab captures"
+)]
+pub(crate) fn capture_command(
+    mode: Mode,
+    launch: &Command,
+    target: String,
+    directory: &Path,
+    timeout: Duration,
+    input: Option<&Path>,
+    token: &Cancellation,
+    output: impl FnMut(Stream, &str),
+) -> Result<Report> {
+    ensure!(!token.is_cancelled(), "Capture cancelled");
+    let executable = PathBuf::from(launch.get_program());
+    let args: Vec<_> = launch.get_args().collect();
+    let cwd = launch.get_current_dir().unwrap_or(Path::new("."));
+    let runtime = executable.file_name().unwrap_or_default().to_string_lossy();
+    // Python script mode can be instrumented without changing script argv.
+    let python = runtime.starts_with("python")
+        && args
+            .first()
+            .is_some_and(|v| Path::new(v).extension().is_some_and(|v| v == "py"));
+    let node = runtime == "node";
+    let mut report = Report {
+        mode,
+        target,
+        metrics: vec![],
+        graph: Graph::new(),
+        note: String::new(),
+        heap_history: vec![],
+    };
+    let configure = |command: &mut Command| {
+        command.current_dir(cwd);
+        for (key, value) in launch.get_envs() {
+            if let Some(value) = value {
+                command.env(key, value);
+            } else {
+                command.env_remove(key);
+            }
+        }
+    };
+    let data = directory.join("runtime-profile.json");
+    if mode == Mode::Heap && (python || node) {
+        let mut command = Command::new(&executable);
+        configure(&mut command);
+        if python {
+            command
+                .args(["-c", include_str!("../support/python-heap.py")])
+                .arg(&data)
+                .args(&args);
+        } else {
+            command
+                .args([
+                    "--heap-prof",
+                    "--heap-prof-interval=4096",
+                    "--heap-prof-name=runtime-profile.json",
+                ])
+                .arg(format!("--heap-prof-dir={}", directory.display()))
+                .args(&args);
+        }
+        checked(native::execute_with_input(
+            &mut command,
+            token,
+            timeout,
+            input,
+            output,
+            |_| {},
+            None,
+        )?)?;
+        if python {
+            managed::python_heap(&data, &mut report)?;
+        } else {
+            managed::v8(&data, &mut report)?;
+        }
+        return Ok(report);
     }
-    let args = launch
-        .as_ref()
-        .map(|cmd| cmd.get_args().collect::<Vec<_>>())
-        .unwrap_or_default();
-    let cwd = root
-        .or_else(|| launch.as_ref().and_then(|cmd| cmd.get_current_dir()))
-        .unwrap_or_else(|| executable.parent().unwrap_or(Path::new(".")));
     match mode {
         Mode::Cpu => {
-            let stats = dir.path().join("stats");
-            let stacks = dir.path().join("stacks");
+            let stats = directory.join("stats");
+            let stacks = directory.join("stacks");
             let mut command = Command::new("/usr/bin/time");
-            command
-                .current_dir(cwd)
-                .args(["-lp", "-o"])
-                .arg(&stats)
-                .arg(&executable)
-                .args(&args);
+            configure(&mut command);
+            command.args(["-lp", "-o"]).arg(&stats).arg(&executable);
+            if node {
+                command
+                    .args(["--cpu-prof", "--cpu-prof-name=runtime-profile.json"])
+                    .arg(format!("--cpu-prof-dir={}", directory.display()));
+            }
+            if python {
+                command
+                    .args(["-c", include_str!("../support/python-cpu.py")])
+                    .arg(&data)
+                    .args(&args);
+            } else {
+                command.args(&args);
+            }
             let (run, sampled) = thread::scope(|scope| {
                 let mut sampler = None;
-                let run = native::execute_observed(
+                let run = native::execute_with_input(
                     &mut command,
                     token,
-                    Duration::from_secs(30),
+                    timeout,
+                    input,
                     output,
                     |pid| {
-                        sampler = Some(scope.spawn(move || sample_child(pid, &stacks, token)));
+                        if !node && !python {
+                            sampler = Some(
+                                scope.spawn(move || sample_child(pid, &stacks, timeout, token)),
+                            );
+                        }
                     },
                     None,
                 );
                 (run, sampler.and_then(|s| s.join().ok()))
             });
-            checked(run?)?;
+            let measured = checked(run?)?;
+            report.metrics.push((
+                "launch elapsed".into(),
+                format!("{:.6} s", measured.elapsed.as_secs_f64()),
+            ));
             let timings = std::fs::read_to_string(stats)?;
             for line in timings.lines() {
                 let mut fields = line.split_whitespace();
@@ -308,10 +426,32 @@ pub fn capture(
                     _ => {}
                 }
             }
+            let counters = crate::lab::counter_values(&timings);
+            for name in [
+                "IPC",
+                "max RSS (bytes)",
+                "page faults",
+                "block reads",
+                "block writes",
+                "voluntary context switches",
+                "involuntary context switches",
+            ] {
+                if let Some(value) = counters.get(name) {
+                    report.metrics.push((name.into(), format!("{value:.2}")));
+                }
+            }
+            if python {
+                managed::python_cpu(&data, &mut report)?;
+                return Ok(report);
+            }
+            if node {
+                managed::v8(&data, &mut report)?;
+                return Ok(report);
+            }
             match sampled {
                 Some(Ok(g)) if g.frames[0].weight > 0 => {
                     report.graph = g;
-                    report.note="Width shows thread samples, including waits. CPU times and hardware counters are for the whole run.".into();
+                    report.note="Width shows thread samples, including waits (up to the first 60 s). CPU times and hardware counters are for the whole run.".into();
                 }
                 Some(Err(e)) => report.note = format!("No stacks · {e}"),
                 _ => report.note =
@@ -320,20 +460,25 @@ pub fn capture(
             }
         }
         Mode::Heap => {
-            let file = dir.path().join("heap.memgraph");
-            let run = native::execute(
-                Command::new("/usr/bin/leaks")
-                    .current_dir(cwd)
-                    .env("MallocStackLogging", "full")
-                    .env("MallocStackLoggingNoCompact", "1")
-                    .args(["--noContent", "--fullStackHistory"])
-                    .arg(format!("--outputGraph={}", file.display()))
-                    .args(["--atExit", "--"])
-                    .arg(&executable)
-                    .args(&args),
+            let file = directory.join("heap.memgraph");
+            let mut command = Command::new("/usr/bin/leaks");
+            configure(&mut command);
+            command
+                .env("MallocStackLogging", "full")
+                .env("MallocStackLoggingNoCompact", "1")
+                .args(["--noContent", "--fullStackHistory"])
+                .arg(format!("--outputGraph={}", file.display()))
+                .args(["--atExit", "--"])
+                .arg(&executable)
+                .args(&args);
+            let run = native::execute_with_input(
+                &mut command,
                 token,
-                Duration::from_secs(30),
+                timeout,
+                input,
                 output,
+                |_| {},
+                None,
             )?;
             checked(run)?;
             ensure!(
@@ -355,7 +500,12 @@ pub fn capture(
     Ok(report)
 }
 
-fn sample_child(parent: u32, stacks: &Path, token: &Cancellation) -> Result<Graph> {
+fn sample_child(
+    parent: u32,
+    stacks: &Path,
+    timeout: Duration,
+    token: &Cancellation,
+) -> Result<Graph> {
     // Only sample the direct child of our own time process.
     for _ in 0..5 {
         ensure!(!token.is_cancelled(), "Cancelled");
@@ -371,10 +521,11 @@ fn sample_child(parent: u32, stacks: &Path, token: &Cancellation) -> Result<Grap
             let sample = native::execute(
                 Command::new("/usr/bin/sample")
                     .arg(pid.to_string())
-                    .args(["30", "2", "-mayDie", "-file"])
+                    .arg(timeout.as_secs().clamp(1, 60).to_string())
+                    .args(["2", "-mayDie", "-file"])
                     .arg(stacks),
                 token,
-                Duration::from_secs(35),
+                timeout.min(Duration::from_secs(60)) + Duration::from_secs(5),
                 |_, _| {},
             )?;
             if !stacks.exists() {
@@ -400,6 +551,8 @@ struct Heap {
     frees: u64,
     total: u64,
     missing: u64,
+    history: Vec<HeapPoint>,
+    bucket_span: u64,
 }
 
 impl Heap {
@@ -436,6 +589,7 @@ impl Heap {
             };
             site.0 += size;
             site.1 += 1;
+            self.record_event();
         } else if let Some(rest) = line.strip_prefix("FREE ") {
             self.frees += 1;
             if let Some(size) = rest
@@ -446,6 +600,39 @@ impl Heap {
             } else {
                 self.missing += 1;
             }
+            self.record_event();
+        }
+    }
+
+    fn record_event(&mut self) {
+        let events = self.allocations + self.frees;
+        self.bucket_span = self.bucket_span.max(1);
+        let index = ((events - 1) / self.bucket_span) as usize;
+        if index == self.history.len() {
+            self.history.push(HeapPoint {
+                events,
+                live: self.current,
+                peak: self.current,
+            });
+        } else if let Some(point) = self.history.get_mut(index) {
+            point.events = events;
+            point.live = self.current;
+            point.peak = point.peak.max(self.current);
+        }
+        if self.history.len() > 512 {
+            self.history = self
+                .history
+                .chunks(2)
+                .map(|chunk| {
+                    let last = &chunk[chunk.len() - 1];
+                    HeapPoint {
+                        events: last.events,
+                        live: last.live,
+                        peak: chunk.iter().map(|p| p.peak).max().unwrap_or_default(),
+                    }
+                })
+                .collect();
+            self.bucket_span *= 2;
         }
     }
     fn finish(self, report: &mut Report) -> Result<()> {
@@ -462,6 +649,7 @@ impl Heap {
         ] {
             report.metrics.push((label.into(), value));
         }
+        report.heap_history = self.history;
         let g = &mut report.graph;
         g.frames[0].weight = self.total;
         g.frames[0].calls = self.allocations;

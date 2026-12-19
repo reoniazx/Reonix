@@ -28,6 +28,7 @@ pub struct Captured {
     pub stderr: String,
     pub code: Option<i32>,
     pub stopped: Option<StopReason>,
+    pub elapsed: Duration,
 }
 impl Captured {
     pub fn success(&self) -> bool {
@@ -78,19 +79,51 @@ pub fn execute_observed(
     command: &mut Command,
     cancellation: &Cancellation,
     timeout: Duration,
+    output: impl FnMut(Stream, &str),
+    started: impl FnOnce(u32),
+    data: Option<DataSink<'_>>,
+) -> Result<Captured> {
+    execute_with_input(command, cancellation, timeout, None, output, started, data)
+}
+
+/// Measure the child's lifetime independently of the console polling interval.
+/// An optional file supplies repeatable, noninteractive workload input.
+pub fn execute_with_input(
+    command: &mut Command,
+    cancellation: &Cancellation,
+    timeout: Duration,
+    input: Option<&std::path::Path>,
     mut output: impl FnMut(Stream, &str),
     started: impl FnOnce(u32),
     mut data: Option<DataSink<'_>>,
 ) -> Result<Captured> {
     use rustix::process::{Pid, Signal, kill_process_group};
     use std::os::unix::process::CommandExt;
+    if cancellation.is_cancelled() {
+        return Ok(Captured {
+            stdout: String::new(),
+            stderr: String::new(),
+            code: None,
+            stopped: Some(StopReason::Cancelled),
+            elapsed: Duration::ZERO,
+        });
+    }
+    let stdin = match input {
+        Some(path) => Stdio::from(
+            std::fs::File::open(path)
+                .with_context(|| format!("opening stdin {}", path.display()))?,
+        ),
+        None => Stdio::null(),
+    };
+    let start = Instant::now();
     let mut child = command
         .process_group(0)
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("starting {}", command.get_program().to_string_lossy()))?;
+    let pid = Pid::from_child(&child);
     let (sender, receiver) = mpsc::sync_channel(64);
     let stdout = drain_pipe(
         child.stdout.take().context("capturing stdout")?,
@@ -102,83 +135,81 @@ pub fn execute_observed(
         Stream::Stderr,
         sender,
     );
-    let start = Instant::now();
-    started(child.id());
+    let (exited, exit_status) = mpsc::sync_channel(1);
+    let waiter = thread::spawn(move || {
+        let status = child.wait();
+        let _ = exited.send((status, start.elapsed()));
+    });
+    started(pid.as_raw_nonzero().get() as u32);
     let mut captured = Captured {
         stdout: String::new(),
         stderr: String::new(),
         code: None,
         stopped: None,
+        elapsed: Duration::ZERO,
     };
+    let mut status = None;
+    let mut pipes_closed = false;
     let mut total = 0usize;
-    let status = loop {
-        for _ in 0..64 {
-            let Ok((stream, bytes)) = receiver.try_recv() else {
-                break;
-            };
-            if stream == Stream::Stdout
-                && let Some(sink) = data.as_mut()
-            {
-                sink(&bytes);
-                continue;
-            }
-            let remaining = OUTPUT_LIMIT.saturating_sub(total);
-            let keep = bytes.len().min(remaining);
-            total += keep;
-            let text = String::from_utf8_lossy(&bytes[..keep]);
-            match stream {
-                Stream::Stdout => captured.stdout.push_str(&text),
-                Stream::Stderr => captured.stderr.push_str(&text),
-            };
-            output(stream, &text);
-            if keep < bytes.len() {
-                captured.stopped = Some(StopReason::OutputLimit);
-                break;
-            }
+    while status.is_none() || !pipes_closed {
+        if status.is_none()
+            && let Ok((exit, elapsed)) = exit_status.try_recv()
+        {
+            status = Some(exit);
+            captured.elapsed = elapsed;
         }
         if captured.stopped.is_none() {
             if cancellation.is_cancelled() {
                 captured.stopped = Some(StopReason::Cancelled);
-            } else if start.elapsed() >= timeout {
+            } else if start.elapsed() >= timeout && (status.is_none() || !pipes_closed) {
                 captured.stopped = Some(StopReason::Timeout);
             }
-        }
-        if captured.stopped.is_some() {
-            // Cargo can have rustc, build scripts or a running binary holding the pipes.
-            if kill_process_group(Pid::from_child(&child), Signal::KILL).is_err() {
-                let _ = child.kill();
+            if captured.stopped.is_some() {
+                let _ = kill_process_group(pid, Signal::KILL);
             }
-            break child.wait().context("waiting for stopped process")?;
         }
-        if let Some(status) = child.try_wait().context("checking process status")? {
-            break status;
+        match receiver.recv_timeout(Duration::from_millis(5)) {
+            Ok((stream, bytes)) => {
+                if stream == Stream::Stdout
+                    && let Some(sink) = data.as_mut()
+                {
+                    sink(&bytes);
+                    continue;
+                }
+                let remaining = OUTPUT_LIMIT.saturating_sub(total);
+                let keep = bytes.len().min(remaining);
+                total += keep;
+                let text = String::from_utf8_lossy(&bytes[..keep]);
+                match stream {
+                    Stream::Stdout => captured.stdout.push_str(&text),
+                    Stream::Stderr => captured.stderr.push_str(&text),
+                };
+                output(stream, &text);
+                if keep < bytes.len() && captured.stopped.is_none() {
+                    captured.stopped = Some(StopReason::OutputLimit);
+                    let _ = kill_process_group(pid, Signal::KILL);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                pipes_closed = true;
+                if status.is_none() {
+                    thread::sleep(Duration::from_millis(1));
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        thread::sleep(Duration::from_millis(10));
-    };
-    // Drain while readers close; bounded channels must not be joined before draining.
-    while let Ok((stream, bytes)) = receiver.recv() {
-        if stream == Stream::Stdout
-            && let Some(sink) = data.as_mut()
-        {
-            sink(&bytes);
-            continue;
-        }
-        let remaining = OUTPUT_LIMIT.saturating_sub(total);
-        let keep = bytes.len().min(remaining);
-        total += keep;
-        let text = String::from_utf8_lossy(&bytes[..keep]);
-        match stream {
-            Stream::Stdout => captured.stdout.push_str(&text),
-            Stream::Stderr => captured.stderr.push_str(&text),
-        };
-        output(stream, &text);
-        if keep < bytes.len() && captured.stopped.is_none() {
-            captured.stopped = Some(StopReason::OutputLimit);
+        if captured.stopped.is_some() && status.is_some() {
+            // The target's process group has been stopped. A detached descendant
+            // can hold a pipe indefinitely, so do not wait for it after cancellation.
+            break;
         }
     }
-    let _ = stdout.join();
-    let _ = stderr.join();
-    captured.code = status.code();
+    if pipes_closed {
+        let _ = stdout.join();
+        let _ = stderr.join();
+    }
+    let _ = waiter.join();
+    captured.code = status.context("missing process exit status")??.code();
     Ok(captured)
 }
 
@@ -215,7 +246,7 @@ pub fn build(source: &str, assembly: &str, cancellation: &Cancellation) -> Resul
         bail!("native builds require an Apple Silicon Mac");
     }
     let directory = tempfile::Builder::new()
-        .prefix("rustpiler-")
+        .prefix("reonix-")
         .tempdir()
         .context("creating native build directory")?;
     let dir = directory.path();

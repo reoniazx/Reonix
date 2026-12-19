@@ -1,0 +1,387 @@
+//! Compact views of the same persisted experiments used by Performance Lab.
+use super::{clip, page, tail};
+use crate::{
+    lab::{self, LabResult, Recipe},
+    profile::Mode,
+    project,
+};
+use anyhow::{Context, Result, bail, ensure};
+use compiler_core::trace::Cancellation;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read},
+    path::{Component, Path, PathBuf},
+};
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Action {
+    Test,
+    Benchmark,
+    Cpu,
+    Heap,
+    Binary,
+    Compiler,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RecipeInput {
+    Path(PathBuf),
+    Object(serde_json::Map<String, Value>),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RunArgs {
+    action: Action,
+    recipe: RecipeInput,
+    limit: Option<usize>,
+    #[serde(default)]
+    offset: usize,
+}
+
+fn run_id(directory: &Path) -> &str {
+    directory
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+}
+
+fn run_path(id: &str) -> Result<PathBuf> {
+    let root = lab::storage()?;
+    let mut components = Path::new(id).components();
+    ensure!(
+        matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none(),
+        "Invalid Lab run ID"
+    );
+    let path = root
+        .join(id)
+        .canonicalize()
+        .context("Lab run unavailable")?;
+    ensure!(
+        path.parent() == Some(root.as_path()) && path.is_dir(),
+        "Invalid Lab run directory"
+    );
+    Ok(path)
+}
+
+pub(super) fn run(args: RunArgs, cancel: &Cancellation) -> Result<Value> {
+    page(args.limit, args.offset, 0)?;
+    let text = match args.recipe {
+        RecipeInput::Path(path) => project::read_file(&path).context("Lab recipe file")?,
+        RecipeInput::Object(value) => serde_json::to_string(&value)?,
+    };
+    let recipe = Recipe::parse(&text)?;
+    let directory = lab::run_directory(&lab::storage()?)?;
+    lab::write_json(&directory.join("recipe.json"), &recipe)?;
+    let mut log = String::new();
+    let progress = |message: String| {
+        // Save bounded diagnostic context locally; keep command output off MCP stdout.
+        if log.len() < 256 * 1024 {
+            log.push_str(&clip(&message, 16_384));
+            log.push('\n');
+        }
+    };
+    let result = match args.action {
+        Action::Test => lab::run_tests(recipe, &directory, cancel, progress).map(LabResult::Tests),
+        Action::Benchmark => {
+            lab::benchmark(recipe, &directory, cancel, progress).map(LabResult::Benchmark)
+        }
+        Action::Cpu | Action::Heap => lab::capture(
+            recipe,
+            if matches!(args.action, Action::Cpu) {
+                Mode::Cpu
+            } else {
+                Mode::Heap
+            },
+            &directory,
+            cancel,
+            progress,
+        )
+        .map(LabResult::Profile),
+        Action::Binary | Action::Compiler => lab::collect_artifacts(
+            &recipe,
+            &directory,
+            matches!(args.action, Action::Compiler),
+            cancel,
+            progress,
+        )
+        .map(LabResult::Artifacts),
+    };
+    if !log.is_empty() {
+        project::write_file(&directory.join("lab-log.txt"), &log)?;
+    }
+    let result = match result {
+        Ok(result) => result,
+        Err(error) => {
+            let full_error = format!("{error:#}");
+            let error_path = directory.join("error.txt");
+            project::write_file(&error_path, &full_error)?;
+            bail!(
+                "Lab run {} failed: {}. Full error: {}",
+                run_id(&directory),
+                tail(&full_error, 1000),
+                error_path.display()
+            );
+        }
+    };
+    summarize(&directory, result, args.limit, args.offset)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ListArgs {
+    project: Option<PathBuf>,
+    limit: Option<usize>,
+    #[serde(default)]
+    offset: usize,
+}
+
+pub(super) fn list(args: ListArgs) -> Result<Value> {
+    page(args.limit, args.offset, 0)?;
+    let project = args.project.map(|path| path.canonicalize()).transpose()?;
+    let root = lab::storage()?;
+    let entries: Vec<_> = lab::history(&root)?
+        .into_iter()
+        .filter(|entry| project.as_ref().is_none_or(|path| &entry.project == path))
+        .collect();
+    let (limit, next) = page(args.limit, args.offset, entries.len())?;
+    let rows = entries.iter().skip(args.offset).take(limit).map(|entry| json!({
+        "run_id":run_id(&entry.directory), "name":clip(&entry.name, 180), "kind":entry.kind,"project":entry.project,
+        "recipe":entry.directory.join("recipe.json")
+    })).collect::<Vec<_>>();
+    Ok(json!({"run_count":entries.len(),"runs":rows,"next_offset":next,"lab_directory":root}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReadArgs {
+    run_id: String,
+    limit: Option<usize>,
+    #[serde(default)]
+    offset: usize,
+}
+
+pub(super) fn read(args: ReadArgs) -> Result<Value> {
+    page(args.limit, args.offset, 0)?;
+    let directory = run_path(&args.run_id)?;
+    summarize(
+        &directory,
+        lab::read_result(&directory)?,
+        args.limit,
+        args.offset,
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ArtifactArgs {
+    run_id: String,
+    file: PathBuf,
+    query: Option<String>,
+    start_line: Option<usize>,
+    limit: Option<usize>,
+    #[serde(default)]
+    offset: usize,
+}
+
+pub(super) fn artifact(args: ArtifactArgs, cancel: &Cancellation) -> Result<Value> {
+    let (limit, _) = page(args.limit, args.offset, 0)?;
+    let start = args.start_line.unwrap_or(1);
+    ensure!(start > 0, "start_line must be at least 1");
+    let directory = run_path(&args.run_id)?;
+    let file = directory
+        .join(args.file)
+        .canonicalize()
+        .context("Lab artifact")?;
+    ensure!(
+        file.starts_with(&directory) && file.is_file(),
+        "Select a file inside the Lab run"
+    );
+    let query = args.query.unwrap_or_default().to_lowercase();
+    let reader = BufReader::new(fs::File::open(&file)?);
+    let mut rows = Vec::new();
+    let mut count = 0;
+    for (index, line) in reader.lines().enumerate() {
+        ensure!(!cancel.is_cancelled(), "Artifact search cancelled");
+        let line = line.context("Artifact must contain UTF-8 text")?;
+        ensure!(!line.contains('\0'), "Artifact must be text");
+        if index + 1 < start || (!query.is_empty() && !line.to_lowercase().contains(&query)) {
+            continue;
+        }
+        if count >= args.offset && rows.len() < limit {
+            rows.push(json!({"line":index + 1,"text":clip(&line, 300)}));
+        }
+        count += 1;
+    }
+    let (_, next) = page(args.limit, args.offset, count)?;
+    Ok(
+        json!({"run_id":args.run_id,"file":file,"match_count":count,"lines":rows,"next_offset":next}),
+    )
+}
+
+fn summarize(
+    directory: &Path,
+    result: LabResult,
+    limit: Option<usize>,
+    offset: usize,
+) -> Result<Value> {
+    let mut output = match result {
+        LabResult::Tests(report) => {
+            let (limit, next) = page(limit, offset, report.runs.len())?;
+            let mut runs: Vec<_> = report.runs.iter().collect();
+            runs.sort_by_key(|r| r.passed);
+            let rows = runs.iter().skip(offset).take(limit).map(|r| {
+                let mut row = json!({"target":clip(&r.target,200),"passed":r.passed,"status":r.status,"seconds":r.seconds});
+                if !r.passed {
+                    row["stdout_tail"] = json!(tail(&r.stdout, 500));
+                    row["stderr_tail"] = json!(tail(&r.stderr, 500));
+                }
+                row
+            }).collect::<Vec<_>>();
+            json!({"kind":"test","passed":report.passed(),"failed_count":runs.iter().filter(|r| !r.passed).count(),"run_count":runs.len(),"runs":rows,"next_offset":next,"report":directory.join("tests.json")})
+        }
+        LabResult::Benchmark(report) => {
+            let (limit, next) = page(limit, offset, report.cases.len())?;
+            let rows = report.cases.iter().skip(offset).take(limit).map(|case| {
+                let mut metrics = case.metrics();
+                let elapsed = metrics.remove("elapsed (s)");
+                let medians: std::collections::BTreeMap<_,_> = metrics.into_iter().map(|(name, value)|(name, value.median)).collect();
+                json!({"size":case.size,"samples":case.samples.len(),"elapsed_seconds":elapsed.map(|s|json!({"median":s.median,"p95":s.p95,"stddev":s.stddev})), "counter_medians":medians,"stdout_stable":case.stable_output()})
+            }).collect::<Vec<_>>();
+            let scaling = report.scaling();
+            json!({"kind":"benchmark","case_count":report.cases.len(),"cases":rows,"next_offset":next,
+                "scaling":scaling.iter().skip(offset).take(limit).map(|(a,b,e)|json!({"from":a,"to":b,"observed_exponent":e})).collect::<Vec<_>>(),
+                "verify_stdout":report.recipe.verify_stdout,"build_seconds":report.build_seconds,"report":directory.join("benchmark.json")})
+        }
+        LabResult::Profile(capture) => {
+            let hotspots = capture.hotspots();
+            let (limit, next) = page(limit, offset, hotspots.len())?;
+            let total = capture
+                .report
+                .graph
+                .frames
+                .first()
+                .map_or(0, |root| root.weight);
+            let rows = hotspots.iter().skip(offset).take(limit).map(|row| {
+                let mut value = json!({"symbol":clip(&row.label,240),"self_weight":row.own,"inclusive_weight":row.inclusive,"self_percent":(total>0).then(|| (row.own as f64 / total as f64 * 10000.).round()/100.)});
+                if let Some((path,line)) = lab::location(&row.label,&capture.recipe.directory) {
+                    value["location"] = json!({"file":path,"line":line});
+                }
+                value
+            }).collect::<Vec<_>>();
+            let heap_peak = capture
+                .report
+                .heap_history
+                .iter()
+                .map(|point| point.peak)
+                .max();
+            json!({"kind":if capture.report.mode == Mode::Cpu {"cpu"} else {"heap"},"size":capture.size,
+                "metrics":capture.report.metrics,"recorded_weight":total,"hotspot_count":hotspots.len(),"hotspots":rows,"next_offset":next,
+                "heap_history_peak_bytes":heap_peak,"note":clip(&capture.report.note,600),"report":directory.join("capture.json")})
+        }
+        LabResult::Artifacts(report) => {
+            let (limit, next) = page(limit, offset, report.files.len())?;
+            let files = report
+                .files
+                .iter()
+                .skip(offset)
+                .take(limit)
+                .collect::<Vec<_>>();
+            let preview_file = match report.title.as_str() {
+                "Compiler artifacts" => Some("compiler-remarks.txt"),
+                "Binary size" => Some("largest-symbols.txt"),
+                _ => None,
+            };
+            let preview = preview_file.and_then(|name| {
+                let mut bytes = Vec::new();
+                fs::File::open(directory.join(name))
+                    .ok()?
+                    .take(1500)
+                    .read_to_end(&mut bytes)
+                    .ok()?;
+                Some(clip(&String::from_utf8_lossy(&bytes), 800))
+            });
+            json!({"kind":"artifacts","title":report.title,"summary":clip(&report.summary,600),"file_count":report.files.len(),"files":files,"next_offset":next,
+                "preview_file":preview_file,"preview":preview,"report":directory.join("artifacts.json")})
+        }
+    };
+    output["run_id"] = json!(run_id(directory));
+    output["directory"] = json!(directory);
+    output["recipe"] = json!(directory.join("recipe.json"));
+    Ok(output)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CompareArgs {
+    baseline: String,
+    current: String,
+    limit: Option<usize>,
+    #[serde(default)]
+    offset: usize,
+}
+
+pub(super) fn compare(args: CompareArgs) -> Result<Value> {
+    page(args.limit, args.offset, 0)?;
+    let before = lab::read_result(&run_path(&args.baseline)?)?;
+    let after = lab::read_result(&run_path(&args.current)?)?;
+    let mut result = match (before, after) {
+        (LabResult::Benchmark(before), LabResult::Benchmark(after)) => {
+            let mut changes = lab::compare(&before, &after)?;
+            changes.sort_by(|a, b| {
+                (a.metric != "elapsed (s)")
+                    .cmp(&(b.metric != "elapsed (s)"))
+                    .then(b.regression.cmp(&a.regression))
+                    .then(a.size.cmp(&b.size))
+                    .then(a.metric.cmp(&b.metric))
+            });
+            let (limit, next) = page(args.limit, args.offset, changes.len())?;
+            let rows = changes.iter().skip(args.offset).take(limit).map(|row| {
+                let mut value = json!({"size":row.size,"metric":row.metric,"before":row.baseline,"after":row.current,"change_percent":(row.change_percent*100.).round()/100.,"regression":row.regression});
+                if row.metric == "elapsed (s)" && row.current > 0. {
+                    value["speedup"] = json!(row.baseline / row.current);
+                }
+                value
+            }).collect::<Vec<_>>();
+            json!({"kind":"benchmark","metrics_compared":changes.len(),"regression_count":changes.iter().filter(|r|r.regression).count(),
+                "stdout_verified":after.recipe.verify_stdout,"regression_threshold_percent":after.recipe.regression_percent,"changes":rows,"next_offset":next})
+        }
+        (LabResult::Profile(before), LabResult::Profile(after)) => {
+            let frames = lab::differential(&before, &after)?;
+            let mut changed: Vec<_> = frames
+                .iter()
+                .enumerate()
+                .skip(1)
+                .filter(|(_, f)| f.before != f.after)
+                .collect();
+            changed.sort_by(|(_, a), (_, b)| {
+                (b.after - b.before)
+                    .abs()
+                    .total_cmp(&(a.after - a.before).abs())
+                    .then(a.label.cmp(&b.label))
+            });
+            let mut parents = vec![0; frames.len()];
+            for (id, frame) in frames.iter().enumerate() {
+                for &child in &frame.children {
+                    parents[child] = id;
+                }
+            }
+            let (limit, next) = page(args.limit, args.offset, changed.len())?;
+            let rows = changed.iter().skip(args.offset).take(limit).map(|(id,frame)|json!({
+                "symbol":clip(&frame.label,240), "caller":clip(&frames[parents[*id]].label,180),
+                "before_percent":(frame.before*10000.).round()/100.,"after_percent":(frame.after*10000.).round()/100.,
+                "change_percentage_points":((frame.after-frame.before)*10000.).round()/100.
+            })).collect::<Vec<_>>();
+            json!({"kind":"profile","changed_stack_count":changed.len(),"changes":rows,"next_offset":next,
+                "note":"Changes in inclusive normalized stack share. Use benchmark timings and counters for absolute performance changes."})
+        }
+        _ => bail!("Compare two benchmark runs or two compatible CPU/heap captures"),
+    };
+    result["baseline"] = json!(args.baseline);
+    result["current"] = json!(args.current);
+    Ok(result)
+}

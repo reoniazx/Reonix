@@ -1,13 +1,16 @@
-use super::{BottomTab, Message, Workbench};
+use super::{
+    AppSettings, BackgroundPreference, BottomTab, Message, Section, ThemePreference, Workbench,
+};
 use crate::diagram::DetailMode;
 use compiler_core::{
     CompileOptions, compile,
     trace::{ArtifactId, ItemKind, Phase},
 };
+use gpui_kit::component::ActiveTheme;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Bounds, Entity, TestAppContext, WindowBounds, WindowOptions,
-    point, px, size,
+    AnyWindowHandle, AppContext, Bounds, Entity, ScrollDelta, TestAppContext, WindowBounds,
+    WindowOptions, point, px, size,
 };
 
 fn fixture(cx: &mut TestAppContext, width: f32) -> (AnyWindowHandle, Entity<Workbench>) {
@@ -32,8 +35,12 @@ fn fixture_size(
             cx,
             |window, cx| {
                 cx.new(|cx| {
-                    let mut view =
-                        Workbench::new_inner(window, cx, false, crate::rust::Language::Mini);
+                    let mut view = Workbench::new_inner(
+                        window,
+                        cx,
+                        crate::rust::Language::Mini,
+                        Some(compiler_core::EXAMPLES[1].1),
+                    );
                     let report = compile(&view.source, &CompileOptions::default());
                     let cursor = report.trace.last_in(Phase::Parsing).expect("parser trace");
                     view.report = Some(report);
@@ -49,6 +56,102 @@ fn fixture_size(
 }
 
 #[gpui_kit::test]
+fn startup_is_empty_and_can_import_and_analyze_a_project(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("project fixture");
+    let path = dir.path().join("demo.py");
+    std::fs::write(&path, "def double(value):\n    return value * 2\n").expect("source");
+    cx.update(crate::configure);
+    let (handle, view) = cx.update(|cx| {
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: point(px(0.), px(0.)),
+                    size: size(px(1000.), px(680.)),
+                })),
+                ..Default::default()
+            },
+            cx,
+            |window, cx| cx.new(|cx| Workbench::new(window, cx)),
+        )
+        .expect("startup window")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let this = view.read(cx);
+        assert!(!this.document_open);
+        assert!(this.source.is_empty());
+        assert!(this.editor.read(cx).value().is_empty());
+        assert!(this.project.is_none());
+        assert!(!this.dirty());
+        assert!(!this.compiling);
+        assert!(this.report.is_none() && this.rust_report.is_none());
+        assert!(this.native.is_none());
+        assert!(window.find("project-explorer").visible());
+        assert!(window.find("empty-editor").visible());
+        window.press("cmd-b", cx);
+        window.press("cmd-r", cx);
+        window.press("cmd-s", cx);
+        assert_eq!(view.read(cx).generation, 0);
+        assert!(!view.read(cx).running);
+        view.update(cx, |this, cx| this.open_project(window, cx));
+    })
+    .expect("empty editor");
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.directories && !options.files);
+        Some(vec![dir.path().into()])
+    });
+    cx.run_until_parked();
+    wait_for_file_work(handle, &view, cx, |this| {
+        this.project.as_ref().is_some_and(|p| p.rows.len() == 2)
+            && this
+                .project
+                .as_ref()
+                .is_some_and(|p| matches!(p.rows[1].kind, crate::project::RowKind::File))
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!view.read(cx).document_open);
+        assert!(window.find("empty-editor").visible());
+        assert!(!view.read(cx).analysis.running);
+        assert!(view.read(cx).analysis.report.is_none());
+        window.click("analyze-codebase", cx);
+    })
+    .expect("analyze from empty editor");
+    wait_for_file_work(handle, &view, cx, |this| this.analysis.report.is_some());
+    cx.update_window(handle, |_, window, cx| {
+        assert!(view.read(cx).analysis.visible);
+        assert!(!view.read(cx).document_open);
+        window.render_frame(cx);
+        window.click(("project-entry", 1usize), cx);
+    })
+    .expect("open source from project");
+    wait_for_file_work(handle, &view, cx, |this| this.path.as_ref() == Some(&path));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let this = view.read(cx);
+        assert!(this.document_open);
+        assert_eq!(this.source, "def double(value):\n    return value * 2\n");
+        assert!(!this.analysis.visible);
+        assert!(!this.pipeline_visible);
+        assert!(window.find("source-editor-panel").visible());
+        assert!(window.find("source-editor-panel").bounds().size.width >= px(700.));
+        assert!(window.find("find-in-file").visible());
+        assert!(window.find("replace-in-file").visible());
+    })
+    .expect("source workspace");
+    wait_for_file_work(handle, &view, cx, |this| !this.source_colors.is_empty());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("find-in-file", cx);
+        assert!(view.read(cx).editor.read(cx).search_session().open);
+        window.render_frame(cx);
+        window.click("replace-in-file", cx);
+        assert!(view.read(cx).editor.read(cx).search_session().replace_mode);
+    })
+    .expect("live highlighting and editor search controls");
+}
+
+#[gpui_kit::test]
 fn initial_tree_is_readable_and_framed_to_the_actual_viewport(cx: &mut TestAppContext) {
     for (width, height) in [(1280., 800.), (1440., 900.), (1600., 1000.)] {
         let (handle, view) = fixture_size(cx, width, height);
@@ -58,7 +161,8 @@ fn initial_tree_is_readable_and_framed_to_the_actual_viewport(cx: &mut TestAppCo
             window.render_frame(cx);
             let this = view.read(cx);
             let graph_size = this.viewport.get();
-            assert!((f32::from(graph_size.width) - (width - 590.)).abs() < 8.);
+            // Source (330px) + Inspector (260px) + Activity rail (58px) = 648px.
+            assert!((f32::from(graph_size.width) - (width - 648.)).abs() < 8.);
             assert!(this.zoom >= 0.75);
             assert_eq!(this.diagram.nodes.len(), 9);
             for node in &this.diagram.nodes {
@@ -448,7 +552,7 @@ fn project_tree_opens_and_saves_text_and_supports_keyboard_navigation(cx: &mut T
     cx.update_window(handle, |_, window, cx| {
         view.update(cx, |this, cx| {
             assert_eq!(this.language, crate::rust::Language::Text);
-            assert_eq!(this.editor.read(cx).language_name().as_ref(), "text");
+            assert_eq!(this.editor.read(cx).language_name().as_ref(), "toml");
             assert!(this.report.is_none());
             this.start_compile(cx);
             assert!(!this.compiling, "text must never use the Mini compiler");
@@ -466,7 +570,7 @@ fn project_tree_opens_and_saves_text_and_supports_keyboard_navigation(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn switching_files_preserves_unsaved_edits_on_cancel_or_read_failure(cx: &mut TestAppContext) {
+fn switching_files_preserves_unsaved_edits_on_read_failure(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().expect("project fixture");
     let missing = dir.path().join("missing.rs");
     let (handle, view) = fixture(cx, 1280.);
@@ -478,20 +582,7 @@ fn switching_files_preserves_unsaved_edits_on_cancel_or_read_failure(cx: &mut Te
         });
     })
     .expect("request file switch");
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Cancel");
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| {
-        view.update(cx, |this, cx| {
-            assert!(this.source.ends_with("// keep this edit"));
-            assert!(this.dirty());
-            assert!(this.path.is_none());
-            this.open_path(missing.clone(), window, cx);
-        });
-    })
-    .expect("retry file switch");
-    cx.simulate_prompt_answer("Discard edits");
-    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
     wait_for_file_work(handle, &view, cx, |this| {
         this.status.starts_with("Could not open file:")
     });
@@ -502,6 +593,189 @@ fn switching_files_preserves_unsaved_edits_on_cancel_or_read_failure(cx: &mut Te
         assert!(this.path.is_none());
     })
     .expect("read failure retains document");
+}
+
+#[gpui_kit::test]
+fn editor_tabs_keep_independent_edits_undo_and_background_saves(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("new.py");
+    let (handle, view) = fixture(cx, 1280.);
+    let first = cx.read(|cx| view.read(cx).document_id);
+    let original = cx.read(|cx| view.read(cx).source.clone());
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.editor
+                .update(cx, |state, cx| state.insert("// edited\n", window, cx));
+        });
+    })
+    .unwrap();
+    let edited = cx.read(|cx| view.read(cx).source.clone());
+    assert_ne!(edited, original);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("cmd-n", cx);
+        assert!(!view.read(cx).pipeline_visible);
+        assert!(view.read(cx).source.is_empty());
+        assert_eq!(view.read(cx).tab_infos().len(), 2);
+        view.update(cx, |this, cx| {
+            this.editor.update(cx, |state, cx| {
+                state.insert("def value():\n    return 42\n", window, cx)
+            });
+        });
+    })
+    .unwrap();
+    let second = cx.read(|cx| view.read(cx).document_id);
+    let second_editor = cx.read(|cx| view.read(cx).editor.clone());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("cmd-s", cx);
+    })
+    .unwrap();
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |this, cx| this.select_tab(first, window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    wait_for_file_work(handle, &view, cx, |this| {
+        this.tab_for_path(&path) == Some(second)
+    });
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(view.read(cx).source, edited);
+        assert!(view.read(cx).dirty());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "def value():\n    return 42\n"
+        );
+        window.render_frame(cx);
+        window.click(("document-tab", second), cx);
+        assert_eq!(view.read(cx).editor, second_editor);
+        assert_eq!(view.read(cx).language.name(), "Python");
+        assert!(!view.read(cx).dirty());
+        window.render_frame(cx);
+        assert!(window.find("find-in-file").visible());
+        assert!(window.find("word-wrap").visible());
+        view.update(cx, |this, cx| this.open_path(path.clone(), window, cx));
+        assert_eq!(view.read(cx).tab_infos().len(), 2);
+        window.press("cmd-z", cx);
+    })
+    .unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        assert!(
+            view.read(cx).source.is_empty(),
+            "undo history survives a tab switch and Save As"
+        );
+        assert!(view.read(cx).dirty());
+        window.render_frame(cx);
+        window.press("cmd-w", cx);
+    })
+    .unwrap();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(view.read(cx).tab_infos().len(), 2);
+        window.press("cmd-w", cx);
+    })
+    .unwrap();
+    cx.simulate_prompt_answer("Discard edits");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, _, cx| {
+        assert_eq!(view.read(cx).tab_infos().len(), 1);
+        assert_eq!(view.read(cx).source, edited);
+        assert!(view.read(cx).dirty());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn dragging_code_opens_a_nonmodal_inspection_popup(cx: &mut TestAppContext) {
+    let (handle, view) = fixture(cx, 1100.);
+    let source =
+        "def pairs(xs):\n    for a in xs:\n        for b in xs:\n            consume(a, b)\n";
+    let start = source.find("for b").unwrap();
+    let end = source.trim_end().len();
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.open_document(
+                source.into(),
+                None,
+                crate::rust::Language::Other(crate::dialect::Dialect::Python),
+                window,
+                cx,
+            );
+            this.pipeline_visible = false;
+            this.output_visible = false;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let (from, to) = {
+            let editor = view.read(cx).editor.read(cx);
+            (
+                editor.range_to_bounds(&(start..start)).unwrap().center(),
+                editor.range_to_bounds(&(end..end)).unwrap().center(),
+            )
+        };
+        window.drag(from, to, cx);
+        let selected = view.read(cx).editor.read(cx).selected_range();
+        assert_eq!(selected, start..end);
+        assert!(!view.read(cx).selection_inspection.visible);
+    })
+    .unwrap();
+    wait_for_file_work(handle, &view, cx, |this| {
+        this.selection_inspection.report.is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let popup = window.find("selection-popup");
+        assert!(popup.visible());
+        assert!(popup.bounds().right() <= window.viewport_size().width);
+        assert!(popup.bounds().bottom() <= window.viewport_size().height);
+        assert!(window.find(("selection-finding", 0usize)).visible());
+        let this = view.read(cx);
+        let report = this.selection_inspection.report.as_ref().unwrap();
+        assert_eq!(report.summary.as_ref().unwrap().complexity(), "O(n)");
+        assert_eq!(report.function.as_ref().unwrap().complexity(), "O(n²)");
+        assert_eq!(this.editor.read(cx).selected_range(), start..end);
+        assert!(!this.dirty());
+        window.click("selection-function-tab", cx);
+        assert!(view.read(cx).selection_inspection.view == super::SelectionView::Function);
+        window.render_frame(cx);
+        window.click("selection-machine-tab", cx);
+        assert!(view.read(cx).selection_inspection.view == super::SelectionView::Machine);
+        window.render_frame(cx);
+        assert!(window.find("selection-machine-message").visible());
+        window.click("close-selection-popup", cx);
+        assert!(!view.read(cx).selection_inspection.visible);
+        assert_eq!(view.read(cx).editor.read(cx).selected_range(), start..end);
+        window.render_frame(cx);
+        window.press("cmd-shift-i", cx);
+        assert!(view.read(cx).selection_inspection.visible);
+    })
+    .unwrap();
+    wait_for_file_work(handle, &view, cx, |this| {
+        this.selection_inspection.report.is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("escape", cx);
+        assert!(!view.read(cx).selection_inspection.visible);
+        view.update(cx, |this, cx| {
+            this.editor.update(cx, |state, cx| {
+                state.set_selected_range(start..end, cx);
+                state.focus(window, cx);
+            });
+            this.inspect_selected_code(cx);
+            this.new_file(window, cx);
+        });
+        assert!(!view.read(cx).selection_inspection.visible);
+    })
+    .unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |this, cx| this.tick(window, cx));
+        assert!(view.read(cx).selection_inspection.report.is_none());
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -583,6 +857,7 @@ fn explorer_layout_keeps_commands_visible_at_supported_window_sizes(cx: &mut Tes
                 "run",
                 "inspector-toggle",
                 "profile",
+                "toggle-terminal",
                 "open-project",
                 "refresh-project",
             ] {
@@ -657,6 +932,11 @@ fn project_analysis_navigates_to_saved_binding_and_rescans(cx: &mut TestAppConte
         window.render_frame(cx);
         window.click(("scope-order", 0usize), cx);
         assert!(view.read(cx).analysis.by_bindings);
+        assert!(!view.read(cx).analysis.sort_ascending);
+        window.render_frame(cx);
+        window.click(("scope-order", 0usize), cx);
+        assert!(view.read(cx).analysis.sort_ascending);
+        window.render_frame(cx);
         window.click(("finding", 0usize), cx);
     })
     .unwrap();
@@ -673,6 +953,11 @@ fn project_analysis_navigates_to_saved_binding_and_rescans(cx: &mut TestAppConte
     wait_for_file_work(handle, &view, cx, |this| {
         this.analysis.report.as_ref().is_some_and(|r| r.files == 2)
     });
+    cx.update_window(handle, |_, _, cx| {
+        assert!(view.read(cx).analysis.by_bindings);
+        assert!(view.read(cx).analysis.sort_ascending);
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -711,7 +996,30 @@ fn main() {
             assert!(!this.running);
             assert!(this.status.contains("Save"));
             this.source.pop();
+            let helper = root.join("src/helper.rs");
+            this.replace_source(
+                std::fs::read_to_string(&helper).unwrap(),
+                Some(helper),
+                window,
+                cx,
+            );
         });
+        window.render_frame(cx);
+        window.click("compile", cx);
+        assert!(view.read(cx).compiling);
+    })
+    .unwrap();
+    wait_for_file_work(handle, &view, cx, |this| !this.compiling);
+    cx.update_window(handle, |_, window, cx| {
+        let this = view.read(cx);
+        assert!(
+            this.report
+                .as_ref()
+                .is_some_and(|report| report.succeeded()),
+            "{}",
+            this.build_log
+        );
+        assert!(this.status.starts_with("Cargo build ready"));
         window.render_frame(cx);
         window.click("run", cx);
         assert!(view.read(cx).running);
@@ -738,7 +1046,7 @@ fn flame_graph_zooms_and_resets_in_narrow_window(cx: &mut TestAppContext) {
             this.profiler.result=Some(Ok(Report{
                 mode:Mode::Cpu,target:"demo".into(),metrics:vec![("user".into(),"1.23 s".into())],
                 graph:samples("Call graph:\n    20 Thread_1\n      20 main\n        15 work\n        5 print\n"),
-                note:"Thread samples".into()
+                note:"Thread samples".into(), heap_history:vec![]
             }));
             cx.notify();
         });
@@ -752,9 +1060,56 @@ fn flame_graph_zooms_and_resets_in_narrow_window(cx: &mut TestAppContext) {
         assert_eq!(view.read(cx).profiler.focus,2);
         window.click("profile-reset",cx);
         assert_eq!(view.read(cx).profiler.focus,0);
-        window.click("exit-profile",cx);
+        window.click("section-editor",cx);
         assert!(!view.read(cx).profiler.visible);
+        assert_eq!(view.read(cx).active_section(), Section::Editor);
     }).unwrap();
+}
+
+#[gpui_kit::test]
+fn activity_rail_switches_sections_cleanly(cx: &mut TestAppContext) {
+    cx.update(crate::configure);
+    let (handle, view) = cx.update(|cx| {
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: point(px(0.), px(0.)),
+                    size: size(px(1280.), px(800.)),
+                })),
+                ..Default::default()
+            },
+            cx,
+            |window, cx| cx.new(|cx| Workbench::new(window, cx)),
+        )
+        .expect("window")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).active_section(), Section::Editor);
+        assert!(window.find("empty-editor").visible());
+
+        window.click("section-compiler", cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).active_section(), Section::Compiler);
+        assert!(window.find("empty-compiler").visible());
+
+        window.click("analyze-codebase", cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).active_section(), Section::Analysis);
+        assert!(window.find("analysis-empty-state").visible());
+
+        window.click("profile", cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).active_section(), Section::Profiler);
+        assert!(!view.read(cx).analysis.visible);
+
+        window.click("section-editor", cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).active_section(), Section::Editor);
+        assert!(!view.read(cx).profiler.visible);
+        assert!(window.find("empty-editor").visible());
+    })
+    .expect("section switching");
 }
 
 #[gpui_kit::test]
@@ -786,6 +1141,16 @@ fn mixed_project_language_filter_and_tree(cx: &mut TestAppContext) {
     })
     .unwrap();
     wait_for_file_work(handle, &view, cx, |this| {
+        this.path
+            .as_ref()
+            .is_some_and(|path| path.ends_with("a.py"))
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("compile", cx);
+    })
+    .unwrap();
+    wait_for_file_work(handle, &view, cx, |this| {
         this.inspection.is_some() && !this.compiling
     });
     cx.update_window(handle, |_, window, cx| {
@@ -799,6 +1164,514 @@ fn mixed_project_language_filter_and_tree(cx: &mut TestAppContext) {
                 .contains("function_definition")
         );
         assert!(window.find(("inspect-file", 1usize)).visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn integrated_terminal_runs_in_project_and_retains_session(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("terminal project");
+    let (handle, view) = fixture(cx, 1440.);
+    let expected = format!(
+        "REONIX_{}",
+        directory.path().file_name().unwrap().to_string_lossy()
+    );
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            show_project(this, directory.path());
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.press("ctrl-`", cx);
+        window.render_frame(cx);
+        let this = view.read(cx);
+        assert_eq!(this.bottom, BottomTab::Terminal);
+        assert!(this.output_visible);
+        assert!(this.terminal.focus.is_focused(window));
+        assert!(window.find("integrated-terminal").visible());
+        let session = this.terminal.session.as_ref().expect("shell started");
+        assert_eq!(session.directory, directory.path());
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+            "printf 'REONIX_%s\\n' \"${PWD##*/}\"".into(),
+        ));
+        window.press("cmd-v", cx);
+        window.press("enter", cx);
+    })
+    .expect("open and type in terminal");
+    let screen_contains = |this: &Workbench| {
+        this.terminal.session.as_ref().is_some_and(|session| {
+            session
+                .screen()
+                .cells
+                .iter()
+                .map(|entry| entry.cell.c)
+                .collect::<String>()
+                .contains(&expected)
+        })
+    };
+    wait_for_file_work(handle, &view, cx, screen_contains);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(view.read(cx).terminal.size.columns > 80);
+        window.press("ctrl-`", cx);
+        assert!(!view.read(cx).output_visible);
+        window.press("ctrl-`", cx);
+        assert!(view.read(cx).output_visible);
+        assert!(screen_contains(view.read(cx)));
+        assert!(view.read(cx).terminal.focus.is_focused(window));
+        window.input("sh -c \"printf 'KEY_%s\\n' OK; exec sleep 15\"", cx);
+        window.press("enter", cx);
+    })
+    .expect("toggle terminal without replacing the shell");
+    let contains = |this: &Workbench, marker: &str| {
+        this.terminal.session.as_ref().is_some_and(|session| {
+            session
+                .screen()
+                .cells
+                .iter()
+                .map(|entry| entry.cell.c)
+                .collect::<String>()
+                .contains(marker)
+        })
+    };
+    wait_for_file_work(handle, &view, cx, |this| contains(this, "KEY_OK"));
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-c", cx);
+        window.input("printf 'STOP_%s\\n' OK", cx);
+        window.press("enter", cx);
+    })
+    .expect("interrupt foreground command and continue typing");
+    wait_for_file_work(handle, &view, cx, |this| contains(this, "STOP_OK"));
+}
+
+#[gpui_kit::test]
+fn settings_panel_applies_appearance_background_wrap_and_speed(cx: &mut TestAppContext) {
+    let (handle, view) = fixture(cx, 1440.);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!view.read(cx).settings_open);
+        window.click("settings-open", cx);
+        window.render_frame(cx);
+        assert!(view.read(cx).settings_open);
+        assert!(window.find("settings-dialog").visible());
+        assert_eq!(view.read(cx).settings, AppSettings::default());
+
+        window.click(("setting-theme", 2usize), cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).settings.theme, ThemePreference::Dark);
+        assert!(cx.theme().is_dark());
+
+        window.click(("setting-background", 1usize), cx);
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).settings.background,
+            BackgroundPreference::Transparent
+        );
+
+        window.scroll(
+            ("setting-theme", 0usize),
+            ScrollDelta::Pixels(point(px(0.), px(-600.))),
+            cx,
+        );
+        window.render_frame(cx);
+        window.click(("setting-speed", 0usize), cx);
+        assert_eq!(view.read(cx).settings.replay_speed, 1);
+        assert_eq!(view.read(cx).speed, 1);
+
+        window.click("setting-word-wrap", cx);
+        assert!(!view.read(cx).settings.word_wrap);
+        assert!(!view.read(cx).word_wrap);
+
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!view.read(cx).settings_open);
+    })
+    .expect("settings panel");
+}
+
+#[gpui_kit::test]
+fn settings_update_open_and_new_tabs_and_reset_them(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("settings fixture");
+    let path = dir.path().join("preferences/settings.json");
+    let (handle, view) = fixture(cx, 1280.);
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.settings_path = Some(path.clone());
+            this.new_file(window, cx);
+            this.new_file(window, cx);
+            this.set_word_wrap_setting(false, window, cx);
+            this.set_indent_width(2, cx);
+            this.set_indent_with_tabs(true, cx);
+            this.set_editor_font_size(17, cx);
+            this.set_line_numbers(false, window, cx);
+        });
+        let second = view.read(cx).document_id;
+        let first = view.read(cx).tabs.last().expect("first open file").id;
+        assert!(view.read(cx).tabs.iter().all(|tab| !tab.word_wrap));
+        window.render_frame(cx);
+        window.press("tab", cx);
+        assert_eq!(view.read(cx).editor.read(cx).value(), "\t");
+
+        view.update(cx, |this, cx| this.select_tab(first, window, cx));
+        window.render_frame(cx);
+        window.press("tab", cx);
+        assert_eq!(view.read(cx).editor.read(cx).value(), "\t");
+
+        let saved = AppSettings::load_from(&path).expect("saved preferences");
+        assert_eq!(saved.editor_font_size, 17);
+        assert_eq!(saved.indent_width, 2);
+        assert!(saved.indent_with_tabs && !saved.line_numbers && !saved.word_wrap);
+
+        view.update(cx, |this, cx| this.reset_settings(window, cx));
+        assert_eq!(view.read(cx).settings, AppSettings::default());
+        assert!(view.read(cx).word_wrap);
+        assert!(view.read(cx).tabs.iter().all(|tab| tab.word_wrap));
+        view.update(cx, |this, cx| {
+            this.select_tab(second, window, cx);
+            this.editor
+                .update(cx, |editor, cx| editor.set_value("", window, cx));
+        });
+        window.render_frame(cx);
+        window.press("tab", cx);
+        assert_eq!(view.read(cx).editor.read(cx).value(), "    ");
+        assert_eq!(AppSettings::load_from(&path), Some(AppSettings::default()));
+
+        view.update(cx, |this, cx| this.new_file(window, cx));
+        window.render_frame(cx);
+        window.press("tab", cx);
+        assert_eq!(view.read(cx).editor.read(cx).value(), "    ");
+    })
+    .expect("settings across document tabs");
+}
+
+#[gpui_kit::test]
+fn transparent_editor_surfaces_restore_when_returning_to_opaque(cx: &mut TestAppContext) {
+    let (handle, view) = fixture(cx, 1280.);
+    cx.update_window(handle, |_, window, cx| {
+        let original_dark = cx.theme().is_dark();
+        let original_gutter = cx.theme().highlight_theme.style.editor_gutter_background;
+        let original_line = cx.theme().highlight_theme.style.editor_active_line;
+        view.update(cx, |this, cx| {
+            this.set_background_preference(BackgroundPreference::Transparent, window, cx);
+            this.set_background_opacity(55, cx);
+        });
+        let gutter = cx
+            .theme()
+            .highlight_theme
+            .style
+            .editor_gutter_background
+            .expect("translucent gutter");
+        assert!((gutter.a - 0.55).abs() < 0.001);
+        view.update(cx, |this, cx| {
+            this.set_theme_preference(
+                if original_dark {
+                    ThemePreference::Light
+                } else {
+                    ThemePreference::Dark
+                },
+                window,
+                cx,
+            );
+        });
+        assert!(
+            (cx.theme()
+                .highlight_theme
+                .style
+                .editor_gutter_background
+                .expect("gutter after changing theme")
+                .a
+                - 0.55)
+                .abs()
+                < 0.001
+        );
+        view.update(cx, |this, cx| {
+            this.set_theme_preference(
+                if original_dark {
+                    ThemePreference::Dark
+                } else {
+                    ThemePreference::Light
+                },
+                window,
+                cx,
+            );
+            this.set_background_preference(BackgroundPreference::Opaque, window, cx);
+        });
+        assert_eq!(
+            cx.theme().highlight_theme.style.editor_gutter_background,
+            original_gutter
+        );
+        assert_eq!(
+            cx.theme().highlight_theme.style.editor_active_line,
+            original_line
+        );
+    })
+    .expect("editor surface appearance");
+}
+
+#[gpui_kit::test]
+fn settings_shortcut_traps_focus_and_restores_editor(cx: &mut TestAppContext) {
+    let (handle, view) = fixture(cx, 1280.);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let previous_focus = window.focused(cx);
+        window.press("cmd-,", cx);
+        window.render_frame(cx);
+        assert!(view.read(cx).settings_open);
+        window.press("tab", cx);
+        window.render_frame(cx);
+        assert!(view.read(cx).settings_focus.contains_focused(window, cx));
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!view.read(cx).settings_open);
+        assert_eq!(window.focused(cx), previous_focus);
+    })
+    .expect("settings keyboard focus");
+}
+
+#[gpui_kit::test]
+fn settings_remain_usable_at_minimum_window_size(cx: &mut TestAppContext) {
+    let (handle, view) = fixture_size(cx, 1000., 680.);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("cmd-,", cx);
+        window.render_frame(cx);
+        let dialog = window.find("settings-dialog");
+        assert!(dialog.visible());
+        assert!(dialog.bounds().right() <= window.viewport_size().width);
+        assert!(dialog.bounds().bottom() <= window.viewport_size().height);
+        assert!(window.find(("setting-theme", 0usize)).visible());
+        assert!(window.find("settings-done").visible());
+        window.scroll(
+            ("setting-theme", 0usize),
+            ScrollDelta::Pixels(point(px(0.), px(-900.))),
+            cx,
+        );
+        assert!(window.find(("setting-speed", 3usize)).visible());
+        window.click(("setting-speed", 3usize), cx);
+        assert_eq!(view.read(cx).settings.replay_speed, 8);
+        window.click("settings-done", cx);
+        assert!(!view.read(cx).settings_open);
+    })
+    .expect("settings at minimum window size");
+}
+
+#[gpui_kit::test]
+fn saved_settings_apply_to_startup_and_new_documents(cx: &mut TestAppContext) {
+    let settings = AppSettings {
+        theme: ThemePreference::Dark,
+        word_wrap: false,
+        indent_width: 2,
+        replay_speed: 8,
+        show_project_on_startup: false,
+        ..AppSettings::default()
+    };
+    cx.update(crate::configure);
+    let (handle, view) = cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| Workbench::with_settings(window, cx, settings.clone()))
+        })
+        .expect("startup window")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).settings, settings);
+        assert!(!view.read(cx).explorer_visible);
+        assert!(!view.read(cx).word_wrap);
+        assert_eq!(view.read(cx).speed, 8);
+        assert!(cx.theme().is_dark());
+        window.press("cmd-n", cx);
+        window.render_frame(cx);
+        assert!(view.read(cx).document_open);
+        assert!(!view.read(cx).word_wrap);
+        window.press("tab", cx);
+        assert_eq!(view.read(cx).editor.read(cx).value(), "  ");
+    })
+    .expect("preferences at startup");
+}
+
+#[gpui_kit::test]
+fn settings_report_save_errors_and_recover(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("settings fixture");
+    let blocker = dir.path().join("not-a-directory");
+    std::fs::write(&blocker, "file").expect("save failure fixture");
+    let destination = dir.path().join("settings.json");
+    let (handle, view) = fixture(cx, 1280.);
+    cx.update_window(handle, |_, _, cx| {
+        view.update(cx, |this, cx| {
+            this.settings_path = Some(blocker.join("settings.json"));
+            this.set_editor_font_size(15, cx);
+        });
+        assert!(view.read(cx).settings_save_error.is_some());
+        assert!(view.read(cx).status.contains("Could not save settings"));
+        view.update(cx, |this, cx| {
+            this.settings_path = Some(destination.clone());
+            this.set_editor_font_size(16, cx);
+        });
+        assert!(view.read(cx).settings_save_error.is_none());
+        assert_eq!(
+            AppSettings::load_from(&destination)
+                .expect("saved after recovery")
+                .editor_font_size,
+            16
+        );
+    })
+    .expect("report and recover from save failure");
+}
+
+#[gpui_kit::test]
+fn lab_runs_and_reopens_persistent_benchmark_at_compact_width(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("lab storage");
+    let recipe = crate::lab::Recipe {
+        directory: dir.path().to_owned(),
+        command: vec!["/bin/echo".into(), "42".into()],
+        expected_stdout: Some("42\n".into()),
+        runs: 3,
+        warmups: 1,
+        ..Default::default()
+    };
+    let (handle, view) = fixture_size(cx, 1000., 680.);
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |this, _| {
+            this.lab.root_override = Some(dir.path().join("history"))
+        });
+        window.render_frame(cx);
+        window.click("performance-lab-section", cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).active_section(), Section::Lab);
+        assert!(window.find("performance-lab").visible());
+        view.update(cx, |this, cx| {
+            this.lab.editor.update(cx, |editor, cx| {
+                editor.set_value(serde_json::to_string_pretty(&recipe).unwrap(), window, cx)
+            });
+            this.start_lab(super::LabAction::Benchmark, cx);
+        });
+    })
+    .unwrap();
+    wait_for_file_work(handle, &view, cx, |this| this.lab.active.is_none());
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            assert!(this.lab.error.is_none(), "{:?}", this.lab.error);
+            assert!(matches!(
+                this.lab.result,
+                Some(super::LabResult::Benchmark(_))
+            ));
+            assert_eq!(this.lab.history.len(), 1);
+            this.lab_pin_baseline(cx);
+            let directory = this.lab.directory.clone().unwrap();
+            this.lab_load_result(directory, cx);
+            assert!(this.lab.baseline.is_some());
+        });
+        window.render_frame(cx);
+        assert!(window.find("lab-benchmark-results").visible());
+        assert!(window.find("lab-benchmark-results").bounds().size.height > px(200.));
+        assert!(window.find("lab-benchmark-results").bounds().size.width > px(250.));
+        window.click("section-editor", cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).active_section(), Section::Editor);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn editor_scoped_tests_open_lab_and_restore_test_report(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("work.rs");
+    let source = "#[test] fn chosen() {}\n#[test] fn chosen_other() { panic!(\"unselected\"); }\n";
+    std::fs::write(&file, source).unwrap();
+    let (handle, view) = fixture_size(cx, 1000., 680.);
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.lab.root_override = Some(dir.path().join("history"));
+            this.open_document(
+                source.into(),
+                Some(file.clone()),
+                crate::rust::Language::Rust,
+                window,
+                cx,
+            );
+            this.show_section(Section::Editor, window, cx);
+            let start = source.find("chosen()").unwrap();
+            this.editor.update(cx, |editor, cx| {
+                editor.set_selected_range(start..start + 6, cx)
+            });
+        });
+        window.render_frame(cx);
+        assert!(window.find("test-scope").visible());
+        view.update(cx, |this, cx| {
+            this.lab_use_scope(crate::lab::SourceScope::Selection, window, cx);
+            assert_eq!(this.active_section(), Section::Lab);
+            let recipe = crate::lab::Recipe::parse(&this.lab.editor.read(cx).value()).unwrap();
+            assert_eq!(
+                recipe.rust_tests.unwrap().functions.unwrap(),
+                vec!["chosen"]
+            );
+            this.start_lab(super::LabAction::Test, cx);
+        });
+    })
+    .unwrap();
+    wait_for_file_work(handle, &view, cx, |this| this.lab.active.is_none());
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            assert!(this.lab.error.is_none(), "{:?}", this.lab.error);
+            let Some(super::LabResult::Tests(report)) = &this.lab.result else {
+                panic!("missing test report")
+            };
+            assert!(report.passed());
+            assert!(report.runs[0].stdout.contains("test chosen ... ok"));
+            assert_eq!(this.lab.history.len(), 1);
+            this.lab_load_result(this.lab.directory.clone().unwrap(), cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("lab-test-results").visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn file_graph_navigates_both_directions_and_opens_editor(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("main.rs"), "mod helpers;").unwrap();
+    std::fs::write(dir.path().join("helpers.rs"), "pub fn work(){}").unwrap();
+    let (handle, view) = fixture(cx, 1100.);
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |this, _| show_project(this, dir.path()));
+        window.render_frame(cx);
+        window.click("section-graph", cx);
+        window.render_frame(cx);
+        assert!(!view.read(cx).analysis.running);
+        view.update(cx, |this, cx| {
+            this.set_project(dir.path().into(), cx);
+            assert!(!this.analysis.running);
+            this.refresh_project(cx);
+            assert!(!this.analysis.running);
+            assert!(this.analysis.report.is_none());
+        });
+        window.render_frame(cx);
+        window.click("rescan", cx);
+    })
+    .unwrap();
+    wait_for_file_work(handle, &view, cx, |this| this.analysis.report.is_some());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).analysis.percent, 100);
+        assert_eq!(view.read(cx).active_section(), Section::Graph);
+        window.click(("graph-file", 1usize), cx);
+        window.render_frame(cx);
+        window.click(("Uses", 0usize), cx);
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).analysis.graph_focus.as_deref(),
+            Some(std::path::Path::new("helpers.rs"))
+        );
+        window.click(("Used by", 0usize), cx);
+        window.render_frame(cx);
+        window.click("graph-open", cx);
+    })
+    .unwrap();
+    wait_for_file_work(handle, &view, cx, |this| {
+        this.path == Some(dir.path().join("main.rs"))
+    });
+    cx.update_window(handle, |_, _, cx| {
+        assert_eq!(view.read(cx).active_section(), Section::Editor)
     })
     .unwrap();
 }

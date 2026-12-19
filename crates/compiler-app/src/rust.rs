@@ -99,9 +99,16 @@ pub struct Compilation {
     pub assembly: String,
     pub log: String,
     pub native: Option<NativeArtifact>,
+    pub cargo_success: Option<bool>,
     pub trace: compiler_core::trace::Trace,
     pub mir_snapshots: std::collections::BTreeMap<String, String>,
     pub raw: std::collections::BTreeMap<compiler_core::trace::Phase, String>,
+}
+
+impl Compilation {
+    pub fn succeeded(&self) -> bool {
+        self.cargo_success.unwrap_or_else(|| self.native.is_some())
+    }
 }
 
 // Finder launches often omit ~/.cargo/bin from PATH.
@@ -120,42 +127,49 @@ pub(crate) fn parse_diagnostics(stderr: &str, source: &str) -> Vec<Diagnostic> {
         .lines()
         .filter_map(|line| {
             let value: serde_json::Value = serde_json::from_str(line).ok()?;
-            let level = value["level"].as_str()?;
-            if !matches!(level, "error" | "warning") {
-                return None;
-            }
-            let spans = value["spans"].as_array()?;
-            let span = spans
-                .iter()
-                .find(|span| {
-                    span["is_primary"].as_bool() == Some(true)
-                        && span["file_name"].as_str() == Some("program.rs")
-                })
-                .and_then(|span| {
-                    let start = usize::try_from(span["byte_start"].as_u64()?).ok()?;
-                    let end = usize::try_from(span["byte_end"].as_u64()?).ok()?;
-                    (start <= end
-                        && end <= source.len()
-                        && source.is_char_boundary(start)
-                        && source.is_char_boundary(end))
-                    .then_some(Span { start, end })
-                });
-            // rustc's final summary has no source span and duplicates earlier errors.
-            let message = value["message"].as_str()?;
-            if spans.is_empty()
-                && (message.starts_with("aborting due to") || message.ends_with(" emitted"))
-            {
-                return None;
-            }
-            let code = value["code"]["code"].as_str();
-            Some(Diagnostic {
-                span,
-                warning: level == "warning",
-                message: code.map_or_else(|| message.into(), |code| format!("{code}: {message}")),
-                rendered: value["rendered"].as_str().unwrap_or(message).into(),
-            })
+            parse_diagnostic(&value, source, |file| file == "program.rs")
         })
         .collect()
+}
+
+pub(crate) fn parse_diagnostic(
+    value: &serde_json::Value,
+    source: &str,
+    matches_file: impl Fn(&str) -> bool,
+) -> Option<Diagnostic> {
+    let level = value["level"].as_str()?;
+    if !matches!(level, "error" | "warning") {
+        return None;
+    }
+    let spans = value["spans"].as_array()?;
+    let span = spans
+        .iter()
+        .find(|span| {
+            span["is_primary"].as_bool() == Some(true)
+                && span["file_name"].as_str().is_some_and(&matches_file)
+        })
+        .and_then(|span| {
+            let start = usize::try_from(span["byte_start"].as_u64()?).ok()?;
+            let end = usize::try_from(span["byte_end"].as_u64()?).ok()?;
+            (start <= end
+                && end <= source.len()
+                && source.is_char_boundary(start)
+                && source.is_char_boundary(end))
+            .then_some(Span { start, end })
+        });
+    // rustc's final summary has no source span and duplicates earlier errors.
+    let message = value["message"].as_str()?;
+    if spans.is_empty() && (message.starts_with("aborting due to") || message.ends_with(" emitted"))
+    {
+        return None;
+    }
+    let code = value["code"]["code"].as_str();
+    Some(Diagnostic {
+        span,
+        warning: level == "warning",
+        message: code.map_or_else(|| message.into(), |code| format!("{code}: {message}")),
+        rendered: value["rendered"].as_str().unwrap_or(message).into(),
+    })
 }
 
 pub fn build(source: &str, optimizing: bool, cancellation: &Cancellation) -> Result<Compilation> {
@@ -164,7 +178,7 @@ pub fn build(source: &str, optimizing: bool, cancellation: &Cancellation) -> Res
 
 pub fn format(source: &str, cancellation: &Cancellation) -> Result<String> {
     let directory = tempfile::Builder::new()
-        .prefix("rustpiler-format-")
+        .prefix("reonix-format-")
         .tempdir()?;
     let path = directory.path().join("program.rs");
     std::fs::write(&path, source)?;

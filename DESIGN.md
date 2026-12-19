@@ -1,5 +1,5 @@
 ---
-name: "RustPiler"
+name: "Reonix"
 description: "A native macOS compiler workbench with readable representations and connected source provenance."
 colors:
   dark-background: "#151a21"
@@ -205,13 +205,13 @@ components:
     padding: "{spacing.2}"
 ---
 
-# Design System: RustPiler
+# Design System: Reonix
 
 ## Overview
 
 **Creative North Star: "The Native Compiler Workbench"**
 
-RustPiler is a precise, compact macOS developer tool. Its visual center is the compiler representation: cool neutral chrome frames code, connected artifacts, and factual explanations. System sans-serif controls and Menlo technical text keep the workspace familiar and readable.
+Reonix is a precise, compact macOS developer tool. Its visual center is the compiler representation: cool neutral chrome frames code, connected artifacts, and factual explanations. System sans-serif controls and Menlo technical text keep the workspace familiar and readable.
 
 The implemented world follows the confirmed native debugger workspace direction in two modes. Rust opens by default with the same seven-phase rail, connected source, diagram, inspector, and trace as Mini. Rust graphs project actual nightly compiler artifacts, with original dumps accessible through Raw output; Mini retains its handwritten compiler's operation trace. Selection connects available source provenance across the workspace. Semantic color marks a compiler phase or a meaningful state. The app follows system light or dark appearance and also offers an explicit appearance switch. Motion comes from deliberate replay, with no custom entrance animation or raster decoration.
 
@@ -310,7 +310,7 @@ The native macOS title bar and command toolbar share one 52px row. Native traffi
 | Replay transport | Height 50px, above the event panel. |
 | Lower panel | Default height 218px; resizable range 100–520px. Both modes offer Trace, Diagnostics, Build log, and Output. |
 | Bottom tabs / status | Heights 38px / 28px. |
-| Narrow-view selector | Height 34px. |
+| Narrow-view selector | Height 42px, matching adjacent pane headers. |
 
 When the viewport width is strictly below 1200px, Diagram and Inspector become tabs sharing the middle pane; a separate right inspector is absent. With the project explorer visible, this threshold is 1420px. At or above the applicable threshold, the inspector is a separate pane when enabled. This applies to both modes and is a desktop window adaptation; no mobile platform layout is defined.
 
@@ -393,3 +393,7 @@ The `.impeccable/design.json` component snippets are portable HTML/CSS previews 
 - Don't shrink a normal phase view to make the entire diagram fit when doing so breaks the readable camera floor.
 - Don't introduce decorative motion, raster illustrations, or a web dashboard shell into this native developer-tool world.
 - Don't treat Rust artifact replay as stepping inside rustc, runtime Run/Stop as native debugger stepping, or documentation preview markup as production UI code.
+
+## Performance Lab
+
+The Lab is a dedicated workspace activity using the existing neutral panel surfaces, native controls, Menlo data typography and semantic status colors. A resizable workload editor and persistent history sit beside the result pane. The result pane presents measured statistics, per-launch bars, baseline deltas, hotspots and flame graphs, heap event history, or generated artifact files. Red and green differential frames encode increases and decreases in normalized stack share; tooltips retain exact values. Long-running measurements expose a Stop command and operation log. The experiment directory and recipe remain accessible from the result header.

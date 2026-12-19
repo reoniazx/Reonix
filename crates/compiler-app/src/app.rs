@@ -13,14 +13,16 @@ use compiler_core::{
 use gpui_kit::component::{
     ActiveTheme, Theme, ThemeMode,
     input::{
-        EditorState, InputEvent, InputState, RangeDecoration, RangeDecorationCollection,
-        RangeDecorationStyle, TabSize, TextDecoration, TextDecorationCollection,
+        EditorState, GutterDecorationCollection, InputEvent, InputState, RangeDecoration,
+        RangeDecorationCollection, RangeDecorationStyle, RopeExt, TabSize, TextDecoration,
+        TextDecorationCollection,
     },
     slider::{SliderEvent, SliderState, SliderValue},
 };
 use gpui_kit::{prelude::*, *};
 use std::{
     cell::Cell,
+    collections::BTreeMap,
     path::PathBuf,
     rc::Rc,
     sync::{Arc, mpsc},
@@ -28,11 +30,35 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod documents;
+mod lab;
+use lab::LabView;
+pub(crate) use lab::{LabAction, LabResult};
+mod selection;
+mod settings;
+mod terminal;
+use documents::DocumentTab;
+pub use selection::SelectionView;
+pub use settings::{AppSettings, BackgroundPreference, ThemePreference};
+use terminal::TerminalPane;
+
 actions!(
     lab,
     [
         Compile,
+        NewFile,
         NewRust,
+        CloseTab,
+        NextTab,
+        PreviousTab,
+        TogglePipeline,
+        ShowEditor,
+        ShowCompiler,
+        ShowAnalysis,
+        ShowProfiler,
+        ShowLab,
+        ToggleOutput,
+        ToggleTerminal,
         Format,
         Run,
         Stop,
@@ -55,19 +81,31 @@ actions!(
         SaveAs,
         ToggleInspector,
         ToggleTheme,
+        OpenSettings,
         SelectNext,
         SelectPrevious,
         FocusSelection,
+        InspectSelection,
         Quit
     ]
 );
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    Editor,
+    Compiler,
+    Analysis,
+    Graph,
+    Profiler,
+    Lab,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BottomTab {
     Trace,
     Diagnostics,
     Build,
     Output,
+    Terminal,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SaveMode {
@@ -75,9 +113,15 @@ pub enum SaveMode {
     As,
 }
 enum Message {
-    Inspected(u64, Result<String, String>),
+    Colored(u64, crate::external::Colors),
+    Inspected(u64, Result<String, String>, crate::external::Colors),
     Profiled(u64, Result<crate::profile::Report, String>),
+    LabProgress(String),
+    LabCompleted(PathBuf, Box<Result<LabResult, String>>),
+    AnalysisProgress(u64, u8),
     Analyzed(u64, crate::analysis::Report),
+    SelectionInspected(u64, Box<crate::analysis::SelectionReport>),
+    SelectionMachine(u64, Result<Vec<crate::analysis::MachineRow>, String>),
     RustCompiled(u64, Result<Box<rust::Compilation>, String>),
     Formatted(u64, Result<String, String>),
     Compiled(u64, Box<CompilationReport>),
@@ -98,17 +142,40 @@ pub struct ConsoleLine {
 pub struct Workbench {
     pub editor: Entity<EditorState>,
     pub search: Entity<InputState>,
+    pub graph_search: Entity<InputState>,
     pub analysis_search: Entity<InputState>,
     pub rust_output: Entity<EditorState>,
+    source_colors: crate::external::Colors,
+    color_due: Option<Instant>,
+    color_cancellation: Cancellation,
     pub inspection: Option<&'static str>,
     pub slider: Entity<SliderState>,
     pub focus: FocusHandle,
+    pub document_open: bool,
+    tabs: Vec<DocumentTab>,
+    next_document_id: u64,
+    editor_subscription: Option<Subscription>,
+    editor_observer: Option<Subscription>,
+    pending_saves: BTreeMap<u64, Option<PathBuf>>,
+    pub pipeline_visible: bool,
+    pub output_visible: bool,
+    pub terminal: TerminalPane,
+    pub word_wrap: bool,
+    pub settings: AppSettings,
+    pub settings_open: bool,
+    pub settings_focus: FocusHandle,
+    pub settings_save_error: Option<String>,
+    settings_previous_focus: Option<FocusHandle>,
+    editor_surface_defaults: Option<(Option<Hsla>, Option<Hsla>)>,
+    settings_path: Option<PathBuf>,
+    pub tab_scroll: ScrollHandle,
     pub source: String,
     pub saved_source: String,
     pub path: Option<PathBuf>,
     pub project: Option<Project>,
     project_document: Option<u64>,
     pub analysis: crate::analysis::Browser,
+    pub selection_inspection: selection::SelectionInspection,
     open_line: Option<(u64, usize)>,
     pub project_generation: u64,
     pub explorer_visible: bool,
@@ -146,6 +213,8 @@ pub struct Workbench {
     pub compiling: bool,
     pub running: bool,
     pub profiler: crate::profile::View,
+    pub(crate) lab: LabView,
+    profile_history: [Vec<(String, String)>; 2],
     pub native: Option<Arc<NativeArtifact>>,
     pub build_log: String,
     pub stdout: String,
@@ -167,25 +236,24 @@ pub struct Workbench {
     pub syntax: TextDecorationCollection,
     pub highlight: RangeDecorationCollection,
     pub errors: TextDecorationCollection,
+    document_gutter: Option<GutterDecorationCollection>,
+    rust_output_gutter: Option<GutterDecorationCollection>,
     subscriptions: Vec<Subscription>,
     poll_task: Option<Task<()>>,
 }
 
 impl Workbench {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::new_inner(window, cx, true, Language::Rust)
+        Self::new_inner(window, cx, Language::Rust, None)
     }
     fn new_inner(
         window: &mut Window,
         cx: &mut Context<Self>,
-        start: bool,
         language: Language,
+        initial_source: Option<&str>,
     ) -> Self {
-        let initial_source = if language == Language::Rust {
-            rust::EXAMPLES[0].1
-        } else {
-            EXAMPLES[1].1
-        };
+        let document_open = initial_source.is_some();
+        let initial_source = initial_source.unwrap_or_default();
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language(if language == Language::Rust {
@@ -224,21 +292,44 @@ impl Workbench {
             editor,
             rust_output,
             inspection: None,
+            source_colors: vec![],
+            color_due: None,
+            color_cancellation: Cancellation::default(),
             search,
+            graph_search: cx.new(|cx| InputState::new(window, cx).placeholder("Find file…")),
             analysis_search: cx.new(|cx| {
                 InputState::new(window, cx).placeholder("File, function, variable or finding…")
             }),
             slider,
             focus: cx.focus_handle(),
+            document_open,
+            tabs: vec![],
+            next_document_id: 1,
+            editor_subscription: None,
+            editor_observer: None,
+            pending_saves: BTreeMap::new(),
+            pipeline_visible: document_open,
+            output_visible: document_open,
+            terminal: TerminalPane::new(cx),
+            word_wrap: true,
+            settings: AppSettings::default(),
+            settings_open: false,
+            settings_focus: cx.focus_handle(),
+            settings_save_error: None,
+            settings_previous_focus: None,
+            editor_surface_defaults: None,
+            settings_path: None,
+            tab_scroll: ScrollHandle::new(),
             source: initial_source.into(),
             saved_source: initial_source.into(),
             path: None,
             project: None,
             project_document: None,
             analysis: Default::default(),
+            selection_inspection: Default::default(),
             open_line: None,
             project_generation: 0,
-            explorer_visible: false,
+            explorer_visible: !document_open,
             explorer_focus: cx.focus_handle(),
             explorer_cursor: None,
             explorer_scroll: UniformListScrollHandle::new(),
@@ -273,13 +364,24 @@ impl Workbench {
             compiling: false,
             running: false,
             profiler: Default::default(),
+            lab: LabView::new(window, cx),
+            profile_history: Default::default(),
             native: None,
             build_log: String::new(),
             stdout: String::new(),
             stderr: String::new(),
             console: vec![],
-            status: "Preparing example…".into(),
-            bottom: BottomTab::Trace,
+            status: if document_open {
+                "Ready"
+            } else {
+                "Open a project or create a file"
+            }
+            .into(),
+            bottom: if document_open {
+                BottomTab::Trace
+            } else {
+                BottomTab::Output
+            },
             trace_rows: vec![],
             trace_scroll: UniformListScrollHandle::new(),
             query: String::new(),
@@ -294,28 +396,29 @@ impl Workbench {
             syntax,
             highlight,
             errors,
+            document_gutter: None,
+            rust_output_gutter: None,
             subscriptions: vec![],
             poll_task: None,
         };
-        this.subscriptions.push(cx.subscribe_in(
-            &this.editor,
-            window,
-            |this, editor, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let source = editor.read(cx).value().to_string();
-                    if source == this.source {
-                        return;
+        this.install_gutters(cx);
+        this.subscribe_editor(window, cx);
+        let appearance_owner = cx.weak_entity();
+        this.subscriptions
+            .push(window.observe_window_appearance(move |window, cx| {
+                let _ = appearance_owner.update(cx, |this, cx| {
+                    if this.settings.theme == ThemePreference::System {
+                        this.apply_theme_preference(window, cx);
+                        cx.notify();
                     }
-                    this.source = source;
-                    this.invalidate(cx);
-                    this.color_source(cx);
-                    window.set_window_title(&format!(
-                        "{} • — RustPiler",
-                        this.path
-                            .as_ref()
-                            .and_then(|p| p.file_name())
-                            .map_or(this.language.untitled().into(), |s| s.to_string_lossy())
-                    ));
+                });
+            }));
+        this.subscriptions.push(cx.subscribe_in(
+            &this.graph_search,
+            window,
+            |_, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
                 }
             },
         ));
@@ -367,16 +470,17 @@ impl Workbench {
         }));
         this.configure_language(cx);
         this.color_source(cx);
-        this.editor.update(cx, |state, cx| state.focus(window, cx));
+        if document_open {
+            this.editor.update(cx, |state, cx| state.focus(window, cx));
+        } else {
+            window.focus(&this.explorer_focus, cx);
+        }
         let owner = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             owner
                 .update(cx, |this, cx| this.can_close(window, cx))
                 .unwrap_or(true)
         });
-        if start {
-            this.start_compile(cx);
-        }
         this
     }
     pub fn event_count(&self) -> usize {
@@ -400,7 +504,11 @@ impl Workbench {
             .is_some_and(|r| r.trace.events.iter().any(|e| e.phase == phase))
     }
     fn invalidate(&mut self, cx: &mut Context<Self>) {
+        self.selection_inspection.dismiss();
         self.inspection = None;
+        self.source_colors.clear();
+        self.color_due = None;
+        self.color_cancellation.cancel();
         self.profiler = Default::default();
         self.generation += 1;
         self.open_request += 1;
@@ -437,8 +545,27 @@ impl Workbench {
     }
     fn configure_language(&mut self, cx: &mut Context<Self>) {
         let rust = self.language == Language::Rust;
+        let highlighter = if self.language == Language::Text {
+            self.path
+                .as_deref()
+                .and_then(|p| p.extension())
+                .and_then(|ext| ext.to_str())
+                .map_or("text", |ext| match ext {
+                    "json" | "jsonc" => "json",
+                    "toml" => "toml",
+                    "yaml" | "yml" => "yaml",
+                    "md" | "markdown" | "mdx" => "markdown",
+                    "html" | "htm" => "html",
+                    "css" | "scss" => "css",
+                    "sh" | "bash" | "zsh" => "bash",
+                    "sql" => "sql",
+                    _ => "text",
+                })
+        } else {
+            self.language.highlighter()
+        };
         self.editor.update(cx, |state, cx| {
-            state.set_highlighter(self.language.highlighter(), cx);
+            state.set_highlighter(highlighter, cx);
             state.lsp_mut().completion_provider = if rust {
                 Some(Rc::new(rust::Completions))
             } else {
@@ -446,15 +573,39 @@ impl Workbench {
             };
         });
     }
-    pub fn color_source(&mut self, cx: &mut Context<Self>) {
-        if self.language != Language::Mini {
-            self.syntax.clear(cx);
-            return;
+    fn schedule_colors(&mut self) {
+        if matches!(self.language, Language::Other(_)) {
+            self.color_due = Some(Instant::now() + Duration::from_millis(120));
         }
+    }
+    pub fn color_source(&mut self, cx: &mut Context<Self>) {
         let dark = cx.theme().is_dark();
         let keyword: Hsla = rgb(if dark { 0xc8a4f3 } else { 0x7141ac }).into();
         let literal: Hsla = rgb(if dark { 0x80d6ba } else { 0x12664d }).into();
         let comment: Hsla = rgb(if dark { 0x929dab } else { 0x637080 }).into();
+        if self.language != Language::Mini {
+            use crate::external::Tone;
+            let colors = self
+                .source_colors
+                .iter()
+                .map(|(range, tone)| {
+                    let color = match tone {
+                        Tone::Keyword => keyword,
+                        Tone::Literal => literal,
+                        Tone::Comment => comment,
+                    };
+                    TextDecoration::new(
+                        range.clone(),
+                        HighlightStyle {
+                            color: Some(color),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect();
+            self.syntax.set(colors, cx);
+            return;
+        }
         let mut decorations = vec![];
         let mut previous = 0;
         for token in tokens_for_highlighting(&self.source) {
@@ -499,6 +650,10 @@ impl Workbench {
     }
 
     pub fn inspect_file(&mut self, artifact: bool, cx: &mut Context<Self>) {
+        if self.lab.active.is_some() {
+            return;
+        }
+        self.lab.visible = false;
         let Language::Other(d) = self.language else {
             return;
         };
@@ -527,27 +682,51 @@ impl Workbench {
         };
         self.status = format!("Inspecting {}…", d.name());
         thread::spawn(move || {
+            let mut colors = vec![];
             let result = if artifact {
                 path.ok_or_else(|| anyhow::anyhow!("Save your source first"))
                     .and_then(|path| d.inspect(&path, optimized, &token))
             } else {
-                crate::external::syntax(d, &source, &token)
+                crate::external::syntax(d, &source, &token, &mut colors)
             };
             let _ = sender.send(Message::Inspected(
                 generation,
                 result.map_err(|e| format!("{e:#}")),
+                colors,
             ));
         });
         cx.notify();
     }
     pub fn start_compile(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.language, Language::Other(_)) {
-            self.inspect_file(false, cx);
+        if self.lab.active.is_some() {
             return;
         }
-        if !self.language.compilable() {
-            self.status = "Open a .rs or .mini file to compile".into();
+        self.lab.visible = false;
+        if !self.document_open {
+            return;
+        }
+        if self.language == Language::Text {
+            self.status = "Select a supported source file to compile or inspect".into();
             cx.notify();
+            return;
+        }
+        let cargo = self.cargo_compile_root().map(PathBuf::from);
+        if let Some(root) = &cargo
+            && self.tab_infos().iter().any(|tab| {
+                tab.dirty && tab.path.as_ref().is_some_and(|path| path.starts_with(root))
+            })
+        {
+            self.status = "Save project changes with ⌘S before compiling Cargo".into();
+            cx.notify();
+            return;
+        }
+        self.selection_inspection.dismiss();
+        self.pipeline_visible = true;
+        self.output_visible = true;
+        self.analysis.visible = false;
+        self.profiler.visible = false;
+        if matches!(self.language, Language::Other(_)) {
+            self.inspect_file(false, cx);
             return;
         }
         self.profiler = Default::default();
@@ -591,11 +770,21 @@ impl Workbench {
         let sender = self.sender.clone();
         if self.language == Language::Rust {
             let optimizing = self.optimizing;
-            self.status = "Building Rust with rustc…".into();
+            let path = self.path.clone();
+            self.status = if cargo.is_some() {
+                "Building Cargo project…".into()
+            } else {
+                "Building Rust with rustc…".into()
+            };
             thread::spawn(move || {
-                let result = rust::build(&source, optimizing, &token)
-                    .map(Box::new)
-                    .map_err(|e| format!("{e:#}"));
+                let result = match (cargo, path) {
+                    (Some(root), Some(path)) => {
+                        rust_pipeline::build_cargo(&root, &path, &source, &token)
+                    }
+                    _ => rust::build(&source, optimizing, &token),
+                }
+                .map(Box::new)
+                .map_err(|e| format!("{e:#}"));
                 let _ = sender.send(Message::RustCompiled(generation, result));
             });
             cx.notify();
@@ -624,13 +813,44 @@ impl Workbench {
         cx.notify();
     }
     pub fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tick_selection(window, cx);
+        if self.terminal.poll(cx.theme().is_dark())
+            && self.output_visible
+            && self.bottom == BottomTab::Terminal
+        {
+            cx.notify();
+        }
+        if self.color_due.is_some_and(|due| Instant::now() >= due)
+            && let Language::Other(dialect) = self.language
+        {
+            self.color_due = None;
+            self.color_cancellation = Cancellation::default();
+            let token = self.color_cancellation.clone();
+            let generation = self.generation;
+            let sender = self.sender.clone();
+            let source = self.source.clone();
+            thread::spawn(move || {
+                if let Ok(colors) = crate::external::syntax_colors(dialect, &source, &token) {
+                    let _ = sender.send(Message::Colored(generation, colors));
+                }
+            });
+        }
         let mut changed = false;
         while let Ok(message) = self.receiver.try_recv() {
             match message {
-                Message::Inspected(generation, result)
+                Message::Colored(generation, colors) if generation == self.generation => {
+                    self.source_colors = colors;
+                    self.color_source(cx);
+                    changed = true;
+                }
+                Message::Inspected(generation, result, colors)
                     if generation == self.generation && !self.cancellation.is_cancelled() =>
                 {
                     self.compiling = false;
+                    if self.inspection == Some("Syntax tree") {
+                        self.source_colors = colors;
+                        self.color_source(cx);
+                    }
                     self.status = if result.is_ok() {
                         format!(
                             "{} · {}",
@@ -643,6 +863,7 @@ impl Workbench {
                     self.rust_output.update(cx, |state, cx| {
                         state.set_value(result.unwrap_or_else(|e| e), window, cx)
                     });
+                    self.refresh_rust_output_gutter(cx);
                     changed = true;
                 }
                 Message::RustCompiled(generation, result) if generation == self.generation => {
@@ -657,13 +878,24 @@ impl Workbench {
                     match result {
                         Ok(mut report) => {
                             self.build_log = report.log.clone();
+                            let succeeded = report.succeeded();
+                            let cargo = report.cargo_success.is_some();
                             self.native = report.native.take().map(Arc::new);
                             let warnings = report.diagnostics.iter().filter(|d| d.warning).count();
-                            self.status = if self.native.is_some() {
-                                format!("Rust build ready · {warnings} warnings")
+                            let name = if cargo { "Cargo" } else { "Rust" };
+                            self.status = if succeeded {
+                                if cargo {
+                                    self.bottom = BottomTab::Build;
+                                }
+                                format!("{name} build ready · {warnings} warnings")
                             } else {
-                                self.bottom = BottomTab::Diagnostics;
-                                "Rust build failed · inspect diagnostics".into()
+                                if report.diagnostics.is_empty() {
+                                    self.bottom = BottomTab::Build;
+                                    format!("{name} build failed · inspect build log")
+                                } else {
+                                    self.bottom = BottomTab::Diagnostics;
+                                    format!("{name} build failed · inspect diagnostics")
+                                }
                             };
                             let styles = report
                                 .diagnostics
@@ -694,8 +926,11 @@ impl Workbench {
                             self.report = Some(rust_pipeline::visual_report(
                                 &self.source,
                                 &report,
-                                self.native.is_some(),
+                                succeeded,
                             ));
+                            if cargo && !self.phase_available(self.phase) {
+                                self.phase = Phase::Native;
+                            }
                             self.rust_report = Some(*report);
                             let cursor = self
                                 .report
@@ -849,6 +1084,14 @@ impl Workbench {
                     self.append_console(stream, &text);
                     changed = true;
                 }
+                Message::LabProgress(message) => {
+                    self.lab_progress(message);
+                    changed = true;
+                }
+                Message::LabCompleted(directory, result) => {
+                    self.lab_completed(directory, *result);
+                    changed = true;
+                }
                 Message::Profiled(generation, result) if generation == self.generation => {
                     self.running = false;
                     self.profiler.active = None;
@@ -860,6 +1103,15 @@ impl Workbench {
                         "Profile failed"
                     }
                     .into();
+                    if let Ok(report) = &result
+                        && !self.run_cancellation.is_cancelled()
+                    {
+                        let slot = usize::from(report.mode == crate::profile::Mode::Heap);
+                        self.profiler.previous = std::mem::replace(
+                            &mut self.profile_history[slot],
+                            report.metrics.clone(),
+                        );
+                    }
                     self.profiler.result = Some(if self.run_cancellation.is_cancelled() {
                         Err("Capture stopped".into())
                     } else {
@@ -891,18 +1143,44 @@ impl Workbench {
                     };
                     changed = true;
                 }
+                Message::AnalysisProgress(generation, percent)
+                    if generation == self.project_generation && self.analysis.running =>
+                {
+                    self.analysis.percent = percent;
+                    changed = true;
+                }
                 Message::Analyzed(generation, report) if generation == self.project_generation => {
                     self.analysis.running = false;
+                    self.analysis.percent = 100;
                     self.analysis.issues = report.scopes.is_empty() && !report.issues.is_empty();
                     self.analysis.query = self.analysis_search.read(cx).value().to_string();
                     self.analysis.report = Some(report);
                     self.analysis.sort();
                     changed = true;
                 }
+                Message::SelectionInspected(request, report)
+                    if self.selection_inspection.accepts(request) =>
+                {
+                    self.selection_inspection.report = Some(report);
+                    changed = true;
+                }
+                Message::SelectionMachine(request, result)
+                    if self.selection_inspection.accepts(request) =>
+                {
+                    self.selection_inspection.machine_running = false;
+                    if let Some(report) = &mut self.selection_inspection.report {
+                        report.machine = result;
+                    }
+                    changed = true;
+                }
                 Message::Opened(request, path, result) if request == self.open_request => {
                     match result {
                         Ok(source) => {
                             self.replace_source(source, Some(path), window, cx);
+                            self.pipeline_visible = false;
+                            if self.bottom != BottomTab::Terminal {
+                                self.output_visible = false;
+                            }
                             if let Some((id, line)) = self.open_line.take()
                                 && id == request
                             {
@@ -910,10 +1188,9 @@ impl Workbench {
                             }
                             if self.cargo_root().is_some() {
                                 self.status = "Cargo project · ⌘R runs the saved project".into();
-                            } else if self.language != Language::Text {
-                                self.start_compile(cx);
                             } else {
-                                self.status = "Text file opened · ⌘S save".into();
+                                self.status =
+                                    format!("{} file opened · ⌘S save", self.language.name());
                             }
                         }
                         Err(message) => {
@@ -930,18 +1207,34 @@ impl Workbench {
                     }
                     changed = true;
                 }
-                Message::Saved(document_id, source, path, result)
-                    if document_id == self.document_id =>
-                {
+                Message::Saved(document_id, source, path, result) => {
+                    self.pending_saves.remove(&document_id);
                     match result {
                         Ok(()) => {
                             let in_project = self
                                 .project
                                 .as_ref()
                                 .is_some_and(|project| path.starts_with(&project.root));
-                            self.path = Some(path);
-                            self.saved_source = source;
-                            self.status = "Source saved".into();
+                            let language = Language::from_path(&path);
+                            if self.document_open && document_id == self.document_id {
+                                if self.language != language || self.path.as_ref() != Some(&path) {
+                                    self.invalidate(cx);
+                                    self.language = language;
+                                }
+                                self.path = Some(path);
+                                self.configure_language(cx);
+                                self.color_source(cx);
+                                self.schedule_colors();
+                                self.saved_source = source;
+                                self.status = "Source saved".into();
+                            } else if let Some(tab) =
+                                self.tabs.iter_mut().find(|tab| tab.id == document_id)
+                            {
+                                tab.path = Some(path);
+                                tab.saved_source = source;
+                                tab.language = language;
+                                self.status = "Source saved".into();
+                            }
                             if in_project {
                                 self.refresh_project(cx);
                             }
@@ -965,14 +1258,7 @@ impl Workbench {
             changed = true;
         }
         if changed {
-            window.set_window_title(&format!(
-                "{}{} — RustPiler",
-                self.path
-                    .as_ref()
-                    .and_then(|p| p.file_name())
-                    .map_or(self.language.untitled().into(), |s| s.to_string_lossy()),
-                if self.dirty() { " •" } else { "" }
-            ));
+            self.update_title(window);
             cx.notify();
         }
     }
@@ -1222,7 +1508,22 @@ impl Workbench {
         self.last_step = Instant::now();
         cx.notify();
     }
+    pub fn cargo_compile_root(&self) -> Option<&std::path::Path> {
+        if self.language != Language::Rust {
+            return None;
+        }
+        // A module can belong to a Cargo package even when opened directly.
+        self.path
+            .as_ref()?
+            .ancestors()
+            .skip(1)
+            .find(|dir| dir.join("Cargo.toml").is_file())
+    }
+
     pub fn cargo_root(&self) -> Option<&std::path::Path> {
+        if let Some(root) = self.cargo_compile_root() {
+            return Some(root);
+        }
         let project = self.project.as_ref()?;
         if !project.cargo || matches!(self.language, Language::Mini | Language::Other(_)) {
             return None;
@@ -1237,6 +1538,10 @@ impl Workbench {
     }
 
     pub fn profile_program(&mut self, mode: crate::profile::Mode, cx: &mut Context<Self>) {
+        if self.lab.active.is_some() {
+            return;
+        }
+        self.lab.visible = false;
         let root = self.cargo_root().map(std::path::Path::to_owned);
         let external = self.external_target();
         if self.running
@@ -1287,10 +1592,16 @@ impl Workbench {
         cx.notify();
     }
     pub fn run_program(&mut self, cx: &mut Context<Self>) {
-        if self.running {
+        if self.lab.active.is_some() {
+            return;
+        }
+        self.lab.visible = false;
+        if self.running || (!self.document_open && self.cargo_root().is_none()) {
             return;
         }
         self.profiler.visible = false;
+        self.analysis.visible = false;
+        self.output_visible = true;
         if let Some((d, path)) = self.external_target() {
             if self.dirty() {
                 self.status = "Save edits with ⌘S before running".into();
@@ -1337,7 +1648,9 @@ impl Workbench {
         } else if self.native.is_none() {
             if self.language == Language::Rust {
                 if !self.compiling {
+                    let pipeline_visible = self.pipeline_visible;
                     self.start_compile(cx);
+                    self.pipeline_visible = pipeline_visible;
                 }
                 self.run_after_build = true;
                 self.bottom = BottomTab::Output;
@@ -1386,6 +1699,7 @@ impl Workbench {
         cx.notify();
     }
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        self.lab.cancel.cancel();
         self.run_after_build = false;
         self.run_cancellation.cancel();
         if self.compiling {
@@ -1418,7 +1732,12 @@ impl Workbench {
         }
     }
     pub fn can_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.dirty() {
+        if !self.pending_saves.is_empty() {
+            self.status = "Save in progress…".into();
+            cx.notify();
+            return false;
+        }
+        if !self.tab_infos().iter().any(|tab| tab.dirty) {
             return true;
         }
         if self.close_pending {
@@ -1438,6 +1757,9 @@ impl Workbench {
                 this.close_pending = false;
                 if discard {
                     this.saved_source = this.source.clone();
+                    for tab in &mut this.tabs {
+                        tab.saved_source = tab.source.clone();
+                    }
                     window.remove_window();
                 }
                 cx.notify();
@@ -1452,18 +1774,83 @@ impl Workbench {
         }
     }
     pub fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        Theme::change(
-            if cx.theme().is_dark() {
-                ThemeMode::Light
-            } else {
-                ThemeMode::Dark
-            },
-            Some(window),
-            cx,
-        );
-        self.color_source(cx);
-        let span = self.selected_item().and_then(|i| i.span);
-        self.highlight_span(span, cx);
+        let theme = if cx.theme().is_dark() {
+            ThemePreference::Light
+        } else {
+            ThemePreference::Dark
+        };
+        self.set_theme_preference(theme, window, cx);
+    }
+    pub fn active_section(&self) -> Section {
+        if self.lab.visible {
+            Section::Lab
+        } else if self.profiler.visible {
+            Section::Profiler
+        } else if self.analysis.visible && self.analysis.graph_visible {
+            Section::Graph
+        } else if self.analysis.visible {
+            Section::Analysis
+        } else if self.pipeline_visible {
+            Section::Compiler
+        } else {
+            Section::Editor
+        }
+    }
+    pub fn show_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        self.lab.visible = false;
+        match section {
+            Section::Lab => {
+                self.show_lab(window, cx);
+                return;
+            }
+            Section::Editor => {
+                self.profiler.visible = false;
+                self.analysis.visible = false;
+                self.pipeline_visible = false;
+                if self.document_open {
+                    self.editor.update(cx, |state, cx| state.focus(window, cx));
+                } else {
+                    window.focus(&self.focus, cx);
+                }
+            }
+            Section::Compiler => {
+                self.profiler.visible = false;
+                self.analysis.visible = false;
+                self.pipeline_visible = true;
+                self.selection_inspection.dismiss();
+                if self.document_open {
+                    self.editor.update(cx, |state, cx| state.focus(window, cx));
+                } else {
+                    window.focus(&self.focus, cx);
+                }
+            }
+            Section::Analysis | Section::Graph => {
+                self.analysis.graph_visible = section == Section::Graph;
+                if self.analysis.graph_visible && !self.analysis.visible {
+                    self.analysis.graph_focus = self.project.as_ref().and_then(|project| {
+                        self.path
+                            .as_ref()?
+                            .strip_prefix(&project.root)
+                            .ok()
+                            .map(PathBuf::from)
+                    });
+                }
+                self.profiler.visible = false;
+                self.selection_inspection.dismiss();
+                if section == Section::Analysis && self.project.is_some() {
+                    self.analyze_project(cx);
+                    return;
+                }
+                self.playing = false;
+                self.analysis.visible = true;
+            }
+            Section::Profiler => {
+                self.analysis.visible = false;
+                self.playing = false;
+                self.selection_inspection.dismiss();
+                self.profiler.visible = true;
+            }
+        }
         cx.notify();
     }
     pub fn toggle_inspector(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -1481,19 +1868,8 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.invalidate(cx);
-        self.analysis.visible = false;
-        self.document_id += 1;
-        self.source = source.clone();
-        self.saved_source = source.clone();
-        if let Some(path) = &path {
-            self.language = Language::from_path(path);
-        }
-        self.path = path;
-        self.configure_language(cx);
-        self.editor
-            .update(cx, |state, cx| state.set_value(source, window, cx));
-        self.color_source(cx);
+        let language = path.as_deref().map_or(self.language, Language::from_path);
+        self.open_document(source, path, language, window, cx);
     }
     pub fn load_example(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.load_language_example(Language::Mini, index, window, cx);
@@ -1505,33 +1881,13 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.dirty() {
-            let answer = window.prompt(
-                PromptLevel::Warning,
-                "Discard unsaved source changes?",
-                Some("Save your source first to keep your edits."),
-                &["Cancel", "Discard edits"],
-                cx,
-            );
-            cx.spawn_in(window, async move |view, cx| {
-                if answer.await == Ok(1) {
-                    let _ = view.update_in(cx, |this, window, cx| {
-                        this.saved_source = this.source.clone();
-                        this.load_language_example(language, index, window, cx);
-                    });
-                }
-            })
-            .detach();
-            return;
-        }
-        self.example = index;
-        self.language = language;
         let examples = if language == Language::Rust {
             rust::EXAMPLES
         } else {
             EXAMPLES
         };
-        self.replace_source(examples[index].1.into(), None, window, cx);
+        self.open_document(examples[index].1.into(), None, language, window, cx);
+        self.example = index;
         self.phase = Phase::Parsing;
         self.bottom = BottomTab::Trace;
         self.start_compile(cx);
@@ -1559,6 +1915,7 @@ impl Workbench {
         .detach();
     }
     fn set_project(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let section = self.active_section();
         self.analysis.cancel.cancel();
         self.analysis = Default::default();
         self.project_generation += 1;
@@ -1568,12 +1925,23 @@ impl Workbench {
             self.running = false;
         }
         self.profiler = Default::default();
+        self.profile_history = Default::default();
         self.project_document = Some(self.document_id);
         self.project = Some(Project::new(path.clone()));
         self.explorer_visible = true;
         self.explorer_cursor = Some(path.clone());
         self.explorer_scroll = UniformListScrollHandle::new();
+        if !self.document_open {
+            self.status = if self.cargo_root().is_some() {
+                "Cargo project · ⌘R runs the saved project"
+            } else {
+                "Project opened · select a file or analyze codebase"
+            }
+            .into();
+        }
         self.load_directory(path);
+        self.analysis.visible = matches!(section, Section::Graph | Section::Analysis);
+        self.analysis.graph_visible = section == Section::Graph;
         cx.notify();
     }
     fn load_directory(&self, path: PathBuf) {
@@ -1594,6 +1962,11 @@ impl Workbench {
                 .map(|r| r.languages)
                 .or_else(|| self.analysis.previous.take());
             self.analysis = crate::analysis::Browser {
+                visible: self.analysis.visible,
+                graph_visible: self.analysis.graph_visible,
+                graph_focus: self.analysis.graph_focus.take(),
+                by_bindings: self.analysis.by_bindings,
+                sort_ascending: self.analysis.sort_ascending,
                 previous,
                 ..Default::default()
             };
@@ -1608,8 +1981,10 @@ impl Workbench {
         self.explorer_visible = !self.explorer_visible;
         if self.explorer_visible {
             window.focus(&self.explorer_focus, cx);
-        } else {
+        } else if self.document_open {
             self.editor.update(cx, |state, cx| state.focus(window, cx));
+        } else {
+            window.focus(&self.focus, cx);
         }
         cx.notify();
     }
@@ -1719,12 +2094,18 @@ impl Workbench {
         }
     }
     pub fn analyze_project(&mut self, cx: &mut Context<Self>) {
+        if self.lab.active.is_some() {
+            self.status = "Stop the lab experiment before rescanning".into();
+            cx.notify();
+            return;
+        }
         let Some(project) = &self.project else { return };
         self.profiler.visible = false;
         self.analysis.visible = true;
         self.playing = false;
         if !self.analysis.running && self.analysis.report.is_none() {
             self.analysis.running = true;
+            self.analysis.percent = 0;
             let root = project.root.clone();
             let generation = self.project_generation;
             let cancel = self.analysis.cancel.clone();
@@ -1732,11 +2113,15 @@ impl Workbench {
             let worker = thread::Builder::new()
                 .stack_size(32 * 1024 * 1024)
                 .spawn(move || {
-                    let report = std::panic::catch_unwind(|| crate::analysis::scan(&root, &cancel))
-                        .unwrap_or_else(|_| crate::analysis::Report {
-                            issues: vec!["Analysis stopped while parsing a file".into()],
-                            ..Default::default()
-                        });
+                    let report = std::panic::catch_unwind(|| {
+                        crate::analysis::scan_with_progress(&root, &cancel, |percent| {
+                            let _ = sender.send(Message::AnalysisProgress(generation, percent));
+                        })
+                    })
+                    .unwrap_or_else(|_| crate::analysis::Report {
+                        issues: vec!["Analysis stopped while parsing a file".into()],
+                        ..Default::default()
+                    });
                     if !cancel.is_cancelled() {
                         let _ = sender.send(Message::Analyzed(generation, report));
                     }
@@ -1772,10 +2157,10 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.lab.visible = false;
         self.analysis.visible = false;
-        if self.path.as_ref() == Some(&path) {
-            // Re-selecting the current file cancels an in-flight switch to another file.
-            self.open_request += 1;
+        if let Some(id) = self.tab_for_path(&path) {
+            self.select_tab(id, window, cx);
             if let Some(line) = line {
                 self.select_line(line, window, cx);
             }
@@ -1784,26 +2169,12 @@ impl Workbench {
             cx.notify();
             return;
         }
-        if self.dirty() {
-            let document = self.document_id;
-            let source = self.source.clone();
-            let answer = window.prompt(
-                PromptLevel::Warning,
-                "Discard unsaved source changes?",
-                Some("Save your source first to keep your edits."),
-                &["Cancel", "Discard edits"],
-                cx,
-            );
-            cx.spawn_in(window, async move |view, cx| {
-                if answer.await == Ok(1) {
-                    let _ = view.update_in(cx, |this, _, cx| {
-                        if this.document_id == document && this.source == source {
-                            this.read_path(path, line, cx);
-                        }
-                    });
-                }
-            })
-            .detach();
+        if let Some((&id, _)) = self
+            .pending_saves
+            .iter()
+            .find(|(_, pending)| pending.as_ref() == Some(&path))
+        {
+            self.select_tab(id, window, cx);
             return;
         }
         self.read_path(path, line, cx);
@@ -1837,28 +2208,15 @@ impl Workbench {
         .detach();
     }
     pub fn save_file(&mut self, mode: SaveMode, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.document_open || self.pending_saves.contains_key(&self.document_id) {
+            return;
+        }
         let source = self.source.clone();
-        let sender = self.sender.clone();
         let document_id = self.document_id;
-        let save = move |path: PathBuf| {
-            thread::spawn(move || {
-                let result = (|| {
-                    use std::io::Write;
-                    let mut file = tempfile::NamedTempFile::new_in(
-                        path.parent().unwrap_or(std::path::Path::new(".")),
-                    )?;
-                    file.write_all(source.as_bytes())?;
-                    file.persist(&path).map_err(|e| e.error)?;
-                    Ok::<_, std::io::Error>(())
-                })()
-                .map_err(|e| e.to_string());
-                let _ = sender.send(Message::Saved(document_id, source, path, result));
-            });
-        };
         if mode == SaveMode::Current
             && let Some(path) = self.path.clone()
         {
-            save(path);
+            self.write_document(document_id, source, path, cx);
             return;
         }
         let directory = self
@@ -1875,12 +2233,40 @@ impl Workbench {
             .and_then(|name| name.to_str())
             .unwrap_or(self.language.filename());
         let answer = cx.prompt_for_new_path(&directory, Some(filename));
-        cx.spawn_in(window, async move |_, _| {
-            if let Ok(Ok(Some(path))) = answer.await {
-                save(path);
-            }
+        self.pending_saves.insert(document_id, None);
+        cx.spawn_in(window, async move |view, cx| {
+            let answer = answer.await;
+            let _ = view.update_in(cx, |this, _, cx| {
+                if let Ok(Ok(Some(path))) = answer {
+                    this.write_document(document_id, source, path, cx);
+                } else {
+                    this.pending_saves.remove(&document_id);
+                    cx.notify();
+                }
+            });
         })
         .detach();
+    }
+    fn write_document(&mut self, id: u64, source: String, path: PathBuf, cx: &mut Context<Self>) {
+        let conflict = self.tab_for_path(&path).is_some_and(|other| other != id)
+            || self
+                .pending_saves
+                .iter()
+                .any(|(other, pending)| *other != id && pending.as_ref() == Some(&path));
+        if conflict {
+            self.pending_saves.remove(&id);
+            self.status = "That file is already open in another tab".into();
+            cx.notify();
+            return;
+        }
+        self.pending_saves.insert(id, Some(path.clone()));
+        self.status = "Saving…".into();
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let result = project::write_file(&path, &source).map_err(|e| e.to_string());
+            let _ = sender.send(Message::Saved(id, source, path, result));
+        });
+        cx.notify();
     }
     pub fn show_rust_artifact(
         &mut self,
@@ -1910,11 +2296,12 @@ impl Workbench {
             };
             self.rust_output
                 .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
+            self.refresh_rust_output_gutter(cx);
         }
         cx.notify();
     }
     pub fn format_source(&mut self, cx: &mut Context<Self>) {
-        if self.language != Language::Rust || self.formatting {
+        if !self.document_open || self.language != Language::Rust || self.formatting {
             return;
         }
         self.formatting = true;
@@ -1930,31 +2317,19 @@ impl Workbench {
         cx.notify();
     }
     pub fn new_rust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dirty() {
-            let answer = window.prompt(
-                PromptLevel::Warning,
-                "Discard unsaved source changes?",
-                Some("Save your source first to keep your edits."),
-                &["Cancel", "Discard edits"],
-                cx,
-            );
-            cx.spawn_in(window, async move |view, cx| {
-                if answer.await == Ok(1) {
-                    let _ = view.update_in(cx, |this, window, cx| {
-                        this.saved_source = this.source.clone();
-                        this.new_rust(window, cx);
-                    });
-                }
-            })
-            .detach();
-            return;
-        }
-        self.language = Language::Rust;
-        self.replace_source("fn main() {\n    \n}\n".into(), None, window, cx);
+        self.open_document(
+            "fn main() {\n    \n}\n".into(),
+            None,
+            Language::Rust,
+            window,
+            cx,
+        );
         self.saved_source.clear();
-        self.bottom = BottomTab::Output;
+        if self.bottom != BottomTab::Terminal {
+            self.bottom = BottomTab::Output;
+        }
         self.status = "New Rust file · ⌘R to build and run".into();
-        window.set_window_title("Untitled.rs • — RustPiler");
+        self.update_title(window);
         self.editor.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
@@ -1990,6 +2365,7 @@ impl Workbench {
 }
 impl Drop for Workbench {
     fn drop(&mut self) {
+        self.lab.cancel.cancel();
         self.cancellation.cancel();
         self.run_cancellation.cancel();
     }

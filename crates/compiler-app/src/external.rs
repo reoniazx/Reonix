@@ -74,6 +74,7 @@ impl Dialect {
         match self {
             C | Cpp | Swift | Go | Zig => Some("Assembly"),
             Python | Ruby | Lua | Java | Kotlin => Some("Bytecode"),
+            Js | Ts => Some("V8 bytecode"),
             _ => None,
         }
     }
@@ -198,6 +199,17 @@ impl Dialect {
     pub fn inspect(self, path: &Path, optimized: bool, token: &Cancellation) -> Result<String> {
         let tmp = tempfile::tempdir()?;
         match self {
+            Js | Ts => checked(
+                launcher("node", path)?
+                    .args([
+                        "--experimental-vm-modules",
+                        "--no-warnings",
+                        "-e",
+                        include_str!("../support/v8-bytecode.cjs"),
+                    ])
+                    .arg(path),
+                token,
+            ),
             Python => checked(
                 launcher("python3", path)?
                     .args(["-I", "-S", "-m", "dis"])
@@ -282,7 +294,66 @@ fn java_class(path: &Path) -> Result<String> {
     ))
 }
 
-pub fn syntax(d: Dialect, source: &str, token: &Cancellation) -> Result<String> {
+#[derive(Clone, Copy)]
+pub enum Tone {
+    Keyword,
+    Literal,
+    Comment,
+}
+pub type Colors = Vec<(std::ops::Range<usize>, Tone)>;
+fn color_node(node: tree_sitter::Node<'_>, colors: &mut Colors) {
+    if node.child_count() != 0 || node.is_missing() {
+        return;
+    }
+    let tone = match node.kind() {
+        k if k.contains("comment") => Some(Tone::Comment),
+        k if k.contains("string")
+            || k.ends_with("literal")
+            || matches!(
+                k,
+                "integer" | "number" | "float" | "true" | "false" | "null" | "nil" | "None"
+            ) =>
+        {
+            Some(Tone::Literal)
+        }
+        k if (!node.is_named() && k.chars().next().is_some_and(char::is_alphabetic))
+            || matches!(
+                k,
+                "primitive_type" | "type_identifier" | "builtin_type" | "predefined_type"
+            ) =>
+        {
+            Some(Tone::Keyword)
+        }
+        _ => None,
+    };
+    if let Some(tone) = tone {
+        colors.push((node.byte_range(), tone));
+    }
+}
+
+pub fn syntax_colors(d: Dialect, source: &str, token: &Cancellation) -> Result<Colors> {
+    let tree = d.parse(source).map_err(anyhow::Error::msg)?;
+    let mut colors = Vec::new();
+    let mut cursor = tree.walk();
+    loop {
+        ensure!(!token.is_cancelled(), "Cancelled");
+        color_node(cursor.node(), &mut colors);
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return Ok(colors);
+            }
+        }
+    }
+}
+pub fn syntax(
+    d: Dialect,
+    source: &str,
+    token: &Cancellation,
+    colors: &mut Colors,
+) -> Result<String> {
     use std::fmt::Write;
     let tree = d.parse(source).map_err(anyhow::Error::msg)?;
     let mut output = String::new();
@@ -290,6 +361,7 @@ pub fn syntax(d: Dialect, source: &str, token: &Cancellation) -> Result<String> 
     let mut depth = 0usize;
     loop {
         let node = cursor.node();
+        color_node(node, colors);
         if node.is_named() || node.is_missing() {
             let leaf = if node.named_child_count() == 0 {
                 source[node.byte_range()]
@@ -351,7 +423,11 @@ mod tests {
                 "#include <iostream>\nint main(){std::cout<<\"hello\";}",
             ),
             (Swift, "swift", "print(\"hello\")"),
-            (Python, "py", "print('hello')"),
+            (
+                Python,
+                "py",
+                "def work():\n    return sum(i*i for i in range(800000))\nwork()\nx=bytearray(80000)\nprint('hello')",
+            ),
             (Js, "js", "console.log('hello')"),
             (Ts, "ts", "const s: string='hello';console.log(s)"),
             (Tsx, "tsx", "const s: string='hello';console.log(s)"),
@@ -364,10 +440,16 @@ mod tests {
             ensure!(r.success() && r.stdout.trim() == "hello", "{lang:?}: {r:?}");
             if lang.artifact().is_some() {
                 let code = lang.inspect(&path, true, &t)?;
+                if matches!(lang, Js | Ts) {
+                    ensure!(
+                        code.contains("Bytecode length"),
+                        "V8 did not return bytecode"
+                    );
+                }
                 ensure!(code.len() > 30, "{lang:?} {code}");
             }
             println!("{lang:?} Run + {:?} OK", lang.artifact());
-            if matches!(lang, Python | C) {
+            if matches!(lang, Python | C | Js | Ts) {
                 for mode in [crate::profile::Mode::Cpu, crate::profile::Mode::Heap] {
                     let r = crate::profile::capture(
                         mode,
@@ -379,6 +461,21 @@ mod tests {
                         |_, _| {},
                     )?;
                     assert!(!r.metrics.is_empty());
+                    if lang == Python {
+                        ensure!(
+                            r.graph
+                                .frames
+                                .iter()
+                                .any(|f| f.name.contains("main file.py")),
+                            "missing Python source frames"
+                        );
+                        if mode == crate::profile::Mode::Heap {
+                            ensure!(
+                                r.graph.frames[0].weight >= 80000,
+                                "missing Python allocation"
+                            );
+                        }
+                    }
                     println!("{lang:?} {mode:?} {:?}", r.metrics);
                 }
             }

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "generatedAt": "2026-11-09T09:31:49Z",
-  "title": "Design System: RustPiler",
+  "title": "Design System: Reonix",
   "extensions": {
     "colorMeta": {
       "dark-background": {
@@ -747,7 +747,7 @@
   ],
   "narrative": {
     "northStar": "The Native Compiler Workbench",
-    "overview": "RustPiler is a precise, compact macOS developer tool. Its visual center is the compiler representation: cool neutral chrome frames code, connected artifacts, and factual explanations. System sans-serif controls and Menlo technical text keep the workspace familiar and readable.\n\nThe implemented world follows the confirmed native debugger workspace direction. Source, diagram, inspector, and trace share selection and source provenance; semantic color marks a compiler phase or a meaningful state. The app follows system light or dark appearance and also offers an explicit appearance switch. Motion comes from deliberate replay, with no custom entrance animation or raster decoration.",
+    "overview": "Reonix is a precise, compact macOS developer tool. Its visual center is the compiler representation: cool neutral chrome frames code, connected artifacts, and factual explanations. System sans-serif controls and Menlo technical text keep the workspace familiar and readable.\n\nThe implemented world follows the confirmed native debugger workspace direction. Source, diagram, inspector, and trace share selection and source provenance; semantic color marks a compiler phase or a meaningful state. The app follows system light or dark appearance and also offers an explicit appearance switch. Motion comes from deliberate replay, with no custom entrance animation or raster decoration.",
     "keyCharacteristics": [
       "Dense, resizable native panes with persistent compilation and replay controls.",
       "Cool neutral surfaces, thin functional dividers, and restrained semantic color.",

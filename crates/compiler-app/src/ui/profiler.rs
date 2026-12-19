@@ -40,11 +40,11 @@ impl Workbench {
             .text_color(p.text)
             .child(
                 div()
-                    .h(px(52.))
+                    .h(PANE_HEADER_HEIGHT)
                     .flex_none()
                     .px_4()
                     .flex()
-                    .gap_2()
+                    .gap_3()
                     .items_center()
                     .bg(p.panel)
                     .border_b_1()
@@ -53,8 +53,11 @@ impl Workbench {
                         div()
                             .flex_1()
                             .min_w_0()
+                            .flex()
+                            .flex_col()
                             .child(
                                 div()
+                                    .text_size(px(14.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child("Runtime profiler"),
                             )
@@ -62,70 +65,131 @@ impl Workbench {
                     )
                     .when(root.is_some(), |el| {
                         el.child(
-                            Button::new("profile-build-mode")
-                                .small()
-                                .ghost()
-                                .label(if view.release { "Release" } else { "Dev" })
-                                .disabled(self.running)
-                                .tooltip("Switch Cargo build profile for the next capture")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.profiler.release = !this.profiler.release;
-                                    cx.notify();
-                                })),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_0p5()
+                                .p_0p5()
+                                .rounded_md()
+                                .bg(p.background)
+                                .border_1()
+                                .border_color(p.line)
+                                .child(
+                                    Button::new("profile-build-dev")
+                                        .xsmall()
+                                        .ghost()
+                                        .label("Dev")
+                                        .disabled(self.running)
+                                        .when(!view.release, |b| b.text_color(p.blue).bg(p.panel))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.profiler.release = false;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("profile-build-mode")
+                                        .xsmall()
+                                        .ghost()
+                                        .label("Release")
+                                        .disabled(self.running)
+                                        .when(view.release, |b| b.text_color(p.blue).bg(p.panel))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.profiler.release = true;
+                                            cx.notify();
+                                        })),
+                                ),
                         )
                     })
-                    .children(
-                        [(Mode::Cpu, "Run CPU"), (Mode::Heap, "Run Heap")]
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, (mode, label))| {
-                                Button::new(("capture", i))
-                                    .small()
-                                    .label(label)
-                                    .disabled(self.running || unavailable.is_some())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.profile_program(mode, cx)
-                                    }))
-                            }),
-                    )
                     .child(
-                        Button::new("exit-profile")
-                            .small()
-                            .ghost()
-                            .label("Back to editor")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.profiler.visible = false;
-                                cx.notify();
-                            })),
+                        div().flex().items_center().gap_1p5().children(
+                            [(Mode::Cpu, "Run CPU"), (Mode::Heap, "Run Heap")]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, (mode, label))| {
+                                    let mut btn = Button::new(("capture", i))
+                                        .small()
+                                        .label(label)
+                                        .disabled(self.running || unavailable.is_some())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.profile_program(mode, cx)
+                                        }));
+                                    if i == 0 {
+                                        btn = btn.primary();
+                                    } else {
+                                        btn = btn.outline();
+                                    }
+                                    btn
+                                }),
+                        ),
                     ),
             );
         if let Some(message) = unavailable {
-            panel = panel.child(div().px_4().py_2().text_color(p.amber).child(message));
-        }
-        if external.is_some() {
-            panel=panel.child(div().px_4().py_1().child(hint("Native process metrics include runtime overhead. Managed objects and script functions may not appear in native stacks.",p)));
+            panel = panel.child(
+                div()
+                    .flex_none()
+                    .px_4()
+                    .py_2()
+                    .bg(p.amber.alpha(0.08))
+                    .border_b_1()
+                    .border_color(p.line)
+                    .text_color(p.amber)
+                    .child(message),
+            );
         }
         if let Some(mode) = view.active {
             return panel
-                .child(div().p_4().child(if mode == Mode::Cpu {
-                    "Collecting timing counters and stack samples…"
-                } else {
-                    "Recording and processing allocation history…"
-                }))
-                .child(div().px_4().child(hint(
-                    "Cargo targets build first. Stop cancels the capture.",
-                    p,
-                )))
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .p_6()
+                        .child(div().text_size(px(14.)).child(if mode == Mode::Cpu {
+                            "Collecting timing counters and stack samples…"
+                        } else {
+                            "Recording and processing allocation history…"
+                        })),
+                )
                 .into_any_element();
         }
-        let report=match &view.result{
-            Some(Ok(r))=>r,
-            Some(Err(error))=>return panel.child(div().id("profile-error").overflow_y_scroll().p_4().text_color(p.red).child(error.clone())).into_any_element(),
-            None=>return panel.child(div().p_6().flex().flex_col().gap_3()
-                .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child("Choose a measurement"))
-                .child("Run CPU records process time, available hardware counters and thread stacks sampled every 2 ms.")
-                .child("Run Heap tracks allocations, frees and peak live bytes. Stack logging adds overhead and uses temporary disk space.")
-                .child(hint("Each button runs the target once, for up to 30 seconds. Cargo builds the saved project first. Run only trusted projects.",p))).into_any_element(),
+        let report = match &view.result {
+            Some(Ok(r)) => r,
+            Some(Err(error)) => {
+                return panel
+                    .child(
+                        div()
+                            .id("profile-error")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .p_4()
+                            .text_color(p.red)
+                            .child(error.clone()),
+                    )
+                    .into_any_element();
+            }
+            None => {
+                return panel
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .p_6()
+                            .child(
+                                div()
+                                    .text_size(px(18.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Choose a measurement"),
+                            ),
+                    )
+                    .into_any_element();
+            }
         };
         let graph = &report.graph;
         let mode = report.mode;
@@ -138,30 +202,49 @@ impl Workbench {
                     .flex_none()
                     .flex()
                     .flex_wrap()
-                    .gap_4()
+                    .gap_2()
                     .px_4()
                     .py_3()
+                    .bg(p.background)
                     .children(report.metrics.iter().map(|(label, value)| {
-                        div().child(hint(label.clone(), p)).child(
-                            mono(value.clone())
-                                .text_size(px(15.))
-                                .font_weight(FontWeight::SEMIBOLD),
-                        )
+                        let old = view.previous.iter().find(|(k, _)| k == label);
+                        div()
+                            .min_w(px(120.))
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .bg(p.panel)
+                            .border_1()
+                            .border_color(p.line)
+                            .child(hint(label.clone(), p))
+                            .child(
+                                mono(value.clone())
+                                    .text_size(px(15.))
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .when_some(old, |el, (_, before)| {
+                                el.child(hint(format!("Prev. {before}"), p))
+                            })
                     })),
             )
-            .child(
-                div()
-                    .px_4()
-                    .pb_2()
-                    .flex_none()
-                    .child(hint(report.note.clone(), p)),
+            .when(
+                graph.frames[0].weight == 0 || report.note.contains("partial"),
+                |el| {
+                    el.child(
+                        div()
+                            .px_4()
+                            .pb_2()
+                            .text_color(p.amber)
+                            .child(report.note.clone()),
+                    )
+                },
             );
         if graph.frames[0].weight == 0 {
             return panel.into_any_element();
         }
         let share = 100. * frame.weight as f64 / graph.frames[0].weight as f64;
-        let calls = if mode == Mode::Heap {
-            format!(" · {} allocations", frame.calls)
+        let calls = if mode == Mode::Heap && frame.calls > 0 {
+            format!(" · {} blocks", frame.calls)
         } else {
             String::new()
         };
@@ -180,7 +263,15 @@ impl Workbench {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(mono(format!("{}  /  {}", report.target, frame.name)).truncate())
+                        .child(
+                            mono(format!("{}  /  {}", report.target, frame.name))
+                                .id("profile-capture-details")
+                                .truncate()
+                                .tooltip({
+                                    let detail = report.note.clone();
+                                    move |window, cx| Tooltip::new(detail.clone()).build(window, cx)
+                                }),
+                        )
                         .child(hint(
                             format!(
                                 "{share:.1}% of total · {} inclusive · {} self{calls}",
@@ -193,7 +284,7 @@ impl Workbench {
                 .child(
                     Button::new("profile-parent")
                         .small()
-                        .ghost()
+                        .outline()
                         .disabled(focus == 0)
                         .label("Parent")
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -213,9 +304,16 @@ impl Workbench {
                         })),
                 ),
         );
-        panel.child(div().id(("flame-scroll",focus)).flex_1().min_h_0().overflow_y_scroll().p_3()
-            .child(self.flames(graph,focus,mode,p,cx)))
-            .child(div().px_4().py_2().flex_none().child(hint("Flame graph · Read from the bottom up. Click a frame to zoom. Hover for the full symbol and weight.",p)))
+        panel
+            .child(
+                div()
+                    .id(("flame-scroll", focus))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p_3()
+                    .child(self.flames(graph, focus, mode, p, cx)),
+            )
             .into_any_element()
     }
 

@@ -2,18 +2,7 @@ use super::*;
 use gpui_kit::component::tooltip::Tooltip;
 use std::collections::BTreeMap;
 
-// Educational serial model. Each emitted instruction contributes once.
-// These are explicit weights, independent of the host's scheduling model.
-fn weight(instruction: &str) -> u32 {
-    match instruction.split_whitespace().next().unwrap_or_default() {
-        "sdiv" | "udiv" | "fdiv" | "fsqrt" => 12,
-        "mul" | "madd" | "msub" | "smull" | "umulh" | "smulh" | "fmul" | "fadd" | "fsub"
-        | "fmadd" => 3,
-        op if op.starts_with("ld") => 4,
-        op if op.starts_with("st") => 2,
-        _ => 1,
-    }
-}
+use crate::analysis::instruction_cycles;
 
 #[derive(Default)]
 struct Group<'a> {
@@ -35,7 +24,7 @@ fn groups<'a>(
             .filter(|s| s.start < source.len() && s.end <= source.len())
             .map_or(0, |s| starts.partition_point(|&start| start <= s.start));
         let row: &mut Group<'_> = rows.entry(line).or_default();
-        let cycles = weight(&item.label);
+        let cycles = instruction_cycles(&item.label);
         row.total += cycles;
         row.instructions.push((item, cycles));
     }
@@ -84,7 +73,7 @@ impl Workbench {
             .xsmall()
             .ghost()
             .label("Cycles")
-            .when(self.cycles_view, |b| b.text_color(p.blue))
+            .when(self.cycles_view, |b| b.text_color(p.blue).bg(p.panel))
             .tooltip("Compare estimated ARM64 cycles by source line")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.cycles_view = true;
@@ -99,10 +88,7 @@ impl Workbench {
         if rows.is_empty() {
             return div()
                 .p_4()
-                .child(hint(
-                    "Compile successfully and advance to an ARM64 instruction to see estimates.",
-                    p,
-                ))
+                .child(hint("No ARM64 instructions", p))
                 .into_any_element();
         }
         let unmapped = rows.remove(&0).unwrap_or_default();
@@ -127,7 +113,9 @@ impl Workbench {
                 div()
                     .flex_1()
                     .text_size(px(12.))
-                    .child("Estimated cycles · ARM64"),
+                    .id("estimated-cycles-details")
+                    .child("Estimated cycles · ARM64")
+                    .tooltip(|window, cx| Tooltip::new("Static estimates count each emitted instruction once. Divide/sqrt 12, load 4, multiply/FP 3, store 2, other 1.").build(window, cx)),
             )
             .child(
                 Button::new("cost-order")
@@ -259,12 +247,22 @@ impl Workbench {
                 p,
             )));
         }
-        div().size_full().flex().flex_col().text_size(px(12.)).bg(p.canvas)
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .text_size(px(12.))
+            .bg(p.canvas)
             .child(header)
-            .child(div().id("cycle-scroll").test_support().min_h_0().flex_1().overflow_scroll().child(body))
-            .child(div().flex_none().bg(p.panel).border_t_1().border_color(p.line).p_2()
-                .child(hint("Static estimate · Each instruction counted once. Excludes loop repeats, called code and CPU overlap.",p))
-                .child(hint("Weights in cycles · divide / sqrt 12, load 4, multiply / FP math 3, store 2, other 1.",p)))
+            .child(
+                div()
+                    .id("cycle-scroll")
+                    .test_support()
+                    .min_h_0()
+                    .flex_1()
+                    .overflow_scroll()
+                    .child(body),
+            )
             .into_any_element()
     }
 }

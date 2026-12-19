@@ -12,7 +12,7 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 cargo doc --workspace --no-deps
 sh scripts/bundle-macos.sh
-codesign --verify --strict "target/release/RustPiler.app"
+codesign --verify --strict "target/release/Reonix.app"
 ```
 
 The initial release verification covered 30 passing tests:
@@ -59,9 +59,9 @@ The updated native development bundle was visually inspected at 1440×900 and th
 
 Formatting, Clippy across all workspace targets/features with denied warnings, all 32 workspace tests, and rustdoc passed after the change. The release bundle was rebuilt, passed strict code-signature verification, and opened successfully. The final layout detector reported no findings.
 
-## RustPiler name
+## Reonix name
 
-The application was renamed to RustPiler on 2026-11-09. Window titles, the toolbar, the application menu, keyboard contexts, temporary directory prefixes, package metadata, and documentation use the new name. Cargo builds the `rustpiler` executable, and the macOS packaging script creates `target/release/RustPiler.app` with bundle identifier `dev.rustpiler.app`.
+The application was renamed to Reonix on 2026-12-19. Window titles, the toolbar, the application menu, keyboard contexts, temporary directory prefixes, package metadata, and documentation use the new name. Cargo builds the `reonix` executable, and the macOS packaging script creates `target/release/Reonix.app` with bundle identifier `dev.reonix.app`.
 
 Formatting, Clippy across all workspace targets/features with denied warnings, all 32 workspace tests, rustdoc, the release packaging script, and strict code-signature verification passed after the rename. The source plist and bundle script also passed their syntax checks.
 

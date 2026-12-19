@@ -48,11 +48,17 @@ fn invoke(command: &mut Command, token: &Cancellation, log: &mut String) -> Resu
     Ok(result)
 }
 
-fn dump(dir: &Path, kind: &str, token: &Cancellation, log: &mut String) -> Result<Option<String>> {
+fn dump(
+    dir: &Path,
+    kind: &str,
+    edition: &str,
+    token: &Cancellation,
+    log: &mut String,
+) -> Result<Option<String>> {
     let filename = format!("{kind}.txt");
     let result = invoke(
         nightly(dir).args([
-            "--edition=2024",
+            &format!("--edition={edition}"),
             "--crate-name=program",
             "--error-format=json",
             &format!("-Zunpretty={kind}"),
@@ -75,19 +81,10 @@ fn dump(dir: &Path, kind: &str, token: &Cancellation, log: &mut String) -> Resul
     }
 }
 
-pub fn build(source: &str, optimizing: bool, token: &Cancellation) -> Result<Compilation> {
-    if source.len() > 65_536 {
-        bail!("source exceeds 64 KiB");
-    }
-    if token.is_cancelled() {
-        bail!("compilation cancelled");
-    }
-    let directory = tempfile::Builder::new()
-        .prefix("rustpiler-rust-")
-        .tempdir()?;
-    let dir = directory.path();
-    std::fs::write(dir.join("program.rs"), source)?;
-    let mut report = Compilation::default();
+mod cargo;
+pub use cargo::build as build_cargo;
+
+fn lex(dir: &Path, source: &str, token: &Cancellation, report: &mut Compilation) -> Result<()> {
     let version = invoke(nightly(dir).arg("-vV"), token, &mut report.log)
         .context("Rust pipeline needs nightly: rustup toolchain install nightly; rustup component add rustc-dev --toolchain nightly")?;
     if !version.success() {
@@ -166,16 +163,31 @@ pub fn build(source: &str, optimizing: bool, token: &Cancellation) -> Result<Com
     }
     report.raw.insert(Phase::Lexing, tokens_text.clone());
     std::fs::write(dir.join("tokens.txt"), tokens_text)?;
-    if let Some(ast) = dump(dir, "ast-tree", token, &mut report.log)? {
+    Ok(())
+}
+
+pub fn build(source: &str, optimizing: bool, token: &Cancellation) -> Result<Compilation> {
+    if source.len() > 65_536 {
+        bail!("source exceeds 64 KiB");
+    }
+    if token.is_cancelled() {
+        bail!("compilation cancelled");
+    }
+    let directory = tempfile::Builder::new().prefix("reonix-rust-").tempdir()?;
+    let dir = directory.path();
+    std::fs::write(dir.join("program.rs"), source)?;
+    let mut report = Compilation::default();
+    lex(dir, source, token, &mut report)?;
+    if let Some(ast) = dump(dir, "ast-tree", "2024", token, &mut report.log)? {
         read_tree(&ast, source, Phase::Parsing, "rustc AST", &mut report.trace);
         report.raw.insert(Phase::Parsing, ast);
-        if let Some(hir) = dump(dir, "hir-tree", token, &mut report.log)? {
+        if let Some(hir) = dump(dir, "hir-tree", "2024", token, &mut report.log)? {
             report.raw.insert(
                 Phase::Semantic,
                 format!("=== HIR (lowered names, bindings and scopes) ===\n{hir}"),
             );
         }
-        if let Some(thir) = dump(dir, "thir-tree", token, &mut report.log)? {
+        if let Some(thir) = dump(dir, "thir-tree", "2024", token, &mut report.log)? {
             read_tree(
                 &thir,
                 source,
@@ -232,7 +244,7 @@ pub fn build(source: &str, optimizing: bool, token: &Cancellation) -> Result<Com
         report.mir = std::fs::read_to_string(dir.join("program.mir"))?;
         report.llvm = std::fs::read_to_string(dir.join("program.ll"))?;
         report.assembly = std::fs::read_to_string(dir.join("program.s"))?;
-        read_assembly(&report.assembly, source, &mut report.trace);
+        read_assembly(&report.assembly, source, "program.rs", &mut report.trace);
         report.raw.insert(Phase::Codegen, report.assembly.clone());
         let bytes = std::fs::metadata(dir.join("program"))?.len();
         build_item(
@@ -704,10 +716,19 @@ fn read_mir(
     }
 }
 
-fn read_assembly(text: &str, source: &str, trace: &mut Trace) {
+pub(crate) fn assembly_state(text: &str, source: &str, filename: &str) -> VisualState {
+    let mut trace = Trace::default();
+    read_assembly(text, source, filename, &mut trace);
+    trace.state_at(trace.events.len())
+}
+
+fn read_assembly(text: &str, source: &str, filename: &str, trace: &mut Trace) {
     let mut source_files = BTreeSet::new();
     let mut location = None;
     let mut in_text = false;
+    let starts: Vec<_> = std::iter::once(0)
+        .chain(source.match_indices('\n').map(|(i, _)| i + 1))
+        .collect();
     let globals: BTreeSet<_> = text
         .lines()
         .filter_map(|line| {
@@ -725,12 +746,17 @@ fn read_assembly(text: &str, source: &str, trace: &mut Trace) {
         }
         if line.starts_with(".section") {
             in_text = line.contains("__TEXT,__text") || line.contains(".text");
+            location = None;
         }
         if line == ".text" {
             in_text = true;
         }
         if line.starts_with(".file")
-            && line.contains("\"program.rs\"")
+            && line
+                .split('"')
+                .skip(1)
+                .step_by(2)
+                .any(|path| path.rsplit('/').next() == Some(filename))
             && let Some(index) = line
                 .split_whitespace()
                 .nth(1)
@@ -746,7 +772,7 @@ fn read_assembly(text: &str, source: &str, trace: &mut Trace) {
                 .filter(|id| source_files.contains(id))
                 .and_then(|_| fields.get(2)?.parse::<usize>().ok())
                 .and_then(|line| {
-                    let start = offset(source, line, 1)?;
+                    let start = *starts.get(line.checked_sub(1)?)?;
                     let end = start + source.get(start..)?.split('\n').next()?.len();
                     Some(Span::new(start, end))
                 });
@@ -773,7 +799,9 @@ fn read_assembly(text: &str, source: &str, trace: &mut Trace) {
             {
                 continue;
             }
-            location = None;
+            if !label.starts_with("LBB") {
+                location = None;
+            }
             let id = ArtifactId::Block(BlockId(group_index));
             group_index += 1;
             group = Some(id);
@@ -784,7 +812,7 @@ fn read_assembly(text: &str, source: &str, trace: &mut Trace) {
                     phase: Phase::Codegen,
                     kind: ItemKind::Block,
                     label: label.into(),
-                    detail: "Symbol / label emitted in rustc ARM64 assembly".into(),
+                    detail: "Symbol / label emitted in ARM64 assembly".into(),
                     span: None,
                     parent: None,
                     links: vec![],
@@ -811,7 +839,7 @@ fn read_assembly(text: &str, source: &str, trace: &mut Trace) {
                     changed: false,
                 },
                 "Read ARM64 instruction",
-                "Instruction emitted by the actual rustc LLVM backend",
+                "Instruction emitted by the compiler backend",
             );
         }
     }

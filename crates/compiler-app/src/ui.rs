@@ -1,6 +1,12 @@
 mod analysis;
 mod cycles;
+mod file_graph;
+mod lab;
 mod profiler;
+mod selection;
+mod settings;
+mod shell;
+mod terminal;
 use crate::app::ToggleInspector;
 use crate::{
     app::*,
@@ -12,13 +18,15 @@ use compiler_core::{EXAMPLES, trace::*};
 use gpui_kit::component::{
     button::{Button, ButtonVariants},
     input::{Editor, Input},
-    menu::{DropdownMenu, PopupMenuItem},
+    menu::DropdownMenu,
     resizable::{h_resizable, resizable_panel, v_resizable},
     slider::Slider,
     *,
 };
 use gpui_kit::{prelude::*, *};
 use std::sync::Arc;
+
+pub(super) const PANE_HEADER_HEIGHT: Pixels = px(42.);
 
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -35,8 +43,8 @@ pub struct Palette {
     pub purple: Hsla,
 }
 impl Palette {
-    fn new(cx: &App) -> Self {
-        if cx.theme().is_dark() {
+    fn new(cx: &App, settings: &AppSettings) -> Self {
+        let mut palette = if cx.theme().is_dark() {
             Self {
                 background: rgb(0x151a21).into(),
                 panel: rgb(0x1b222c).into(),
@@ -64,7 +72,14 @@ impl Palette {
                 red: rgb(0xb62c43).into(),
                 purple: rgb(0x7144a3).into(),
             }
+        };
+        let alpha = settings.surface_alpha();
+        if alpha < 1. {
+            palette.background = palette.background.alpha(alpha);
+            palette.panel = palette.panel.alpha(alpha);
+            palette.canvas = palette.canvas.alpha(alpha);
         }
+        palette
     }
     fn phase(self, phase: Phase) -> Hsla {
         match phase {
@@ -93,228 +108,6 @@ fn hint(text: impl Into<SharedString>, p: Palette) -> Div {
 }
 
 impl Workbench {
-    fn toolbar(&self, p: Palette, compact: bool, cx: &mut Context<Self>) -> AnyElement {
-        let owner = cx.weak_entity();
-        let rust_owner = owner.clone();
-        let project_owner = owner.clone();
-        let file_owner = owner.clone();
-        let controls = div()
-            .size_full()
-            .pr_4()
-            .flex()
-            .items_center()
-            .when(compact, |el| el.gap_1())
-            .when(!compact, |el| {
-                el.gap_2()
-                    .child(Icon::new(IconName::Cpu).size_5().text_color(p.blue))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(14.))
-                            .child("RustPiler"),
-                    )
-                    .child(divider(p))
-            })
-            .child(
-                Button::new("explorer-toggle")
-                    .small()
-                    .ghost()
-                    .icon(IconName::PanelLeft)
-                    .tooltip("Toggle project explorer · ⌘⇧E")
-                    .when(self.explorer_visible, |button| button.text_color(p.blue))
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_explorer(window, cx))),
-            )
-            .child(
-                Button::new("new-rust")
-                    .small()
-                    .ghost()
-                    .label("New Rust")
-                    .tooltip("New Rust file · ⌘N")
-                    .on_click(cx.listener(|this, _, window, cx| this.new_rust(window, cx))),
-            )
-            .child(
-                Button::new("open")
-                    .small()
-                    .ghost()
-                    .icon(IconName::FolderOpen)
-                    .tooltip("Open file or project")
-                    .dropdown_menu(move |menu, _, _| {
-                        let project_owner = project_owner.clone();
-                        let file_owner = file_owner.clone();
-                        menu.item(PopupMenuItem::new("Open Project…").on_click(
-                            move |_, window, cx| {
-                                let _ = project_owner
-                                    .update(cx, |this, cx| this.open_project(window, cx));
-                            },
-                        ))
-                        .item(
-                            PopupMenuItem::new("Open File…").on_click(move |_, window, cx| {
-                                let _ =
-                                    file_owner.update(cx, |this, cx| this.open_file(window, cx));
-                            }),
-                        )
-                    }),
-            )
-            .child(
-                Button::new("save")
-                    .small()
-                    .ghost()
-                    .icon(IconName::HardDrive)
-                    .tooltip("Save source · ⌘S")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.save_file(SaveMode::Current, window, cx)
-                    })),
-            )
-            .child(
-                Button::new("examples")
-                    .small()
-                    .ghost()
-                    .label("Examples")
-                    .icon(IconName::ChevronDown)
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for (index, (title, _)) in rust::EXAMPLES.iter().enumerate() {
-                            let owner = rust_owner.clone();
-                            menu = menu.item(PopupMenuItem::new(*title).on_click(
-                                move |_, window, cx| {
-                                    let _ = owner.update(cx, |this, cx| {
-                                        this.load_language_example(
-                                            Language::Rust,
-                                            index,
-                                            window,
-                                            cx,
-                                        )
-                                    });
-                                },
-                            ));
-                        }
-                        for (index, (title, _)) in EXAMPLES.iter().enumerate() {
-                            let owner = owner.clone();
-                            menu = menu.item(PopupMenuItem::new(*title).on_click(
-                                move |_, window, cx| {
-                                    let _ = owner.update(cx, |this, cx| {
-                                        this.load_example(index, window, cx)
-                                    });
-                                },
-                            ));
-                        }
-                        menu
-                    }),
-            )
-            .child(div().flex_1())
-            .child(
-                Button::new("optimization")
-                    .small()
-                    .ghost()
-                    .label(if self.language == Language::Rust {
-                        if self.optimizing {
-                            "Rust: -O2"
-                        } else {
-                            "Rust: -O0"
-                        }
-                    } else if self.optimizing {
-                        "Optimization on"
-                    } else {
-                        "Optimization off"
-                    })
-                    .disabled(!self.language.compilable() && !matches!(self.language,Language::Other(d) if d.artifact()==Some("Assembly")))
-                    .icon(if self.optimizing {
-                        IconName::Check
-                    } else {
-                        IconName::Minus
-                    })
-                    .tooltip("Toggle optimizations and rebuild")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.optimizing = !this.optimizing;
-                        this.start_compile(cx);
-                    })),
-            )
-            .child(divider(p))
-            .child(
-                Button::new("compile")
-                    .small()
-                    .primary()
-                    .icon(IconName::Cpu)
-                    .label(if self.compiling {
-                        "Compiling…"
-                    } else if matches!(self.language,Language::Other(_)) {"Inspect"} else {
-                        "Compile"
-                    })
-                    .disabled(self.language==Language::Text)
-                    .tooltip("Inspect source or build native executable · ⌘B")
-                    .on_click(cx.listener(|this, _, _, cx| this.start_compile(cx))),
-            )
-            .child(
-                Button::new("run")
-                    .small()
-                    .ghost()
-                    .icon(IconName::Play)
-                    .label(if self.cargo_root().is_some() {
-                        "Cargo Run"
-                    } else {
-                        "Run"
-                    })
-                    .disabled(
-                        (!self.language.compilable() && self.cargo_root().is_none() && self.external_target().is_none()) || (matches!(self.language,Language::Other(_)) && self.compiling)
-                            || self.running
-                            || (self.language == Language::Mini && self.native.is_none()),
-                    )
-                    .tooltip(if self.cargo_root().is_some() {
-                        "Run saved project with cargo run · ⌘R"
-                    } else {
-                        "Run native executable · ⌘R"
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.run_program(cx))),
-            )
-            .child(
-                Button::new("profile")
-                    .small()
-                    .ghost()
-                    .label("Profile")
-                    .when(self.profiler.visible, |b| b.text_color(p.blue))
-                    .tooltip("CPU samples and heap allocations")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.analysis.visible = false;
-                        this.profiler.visible = !this.profiler.visible;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("stop")
-                    .small()
-                    .ghost()
-                    .icon(IconName::Square)
-                    .disabled(!self.running && !self.compiling && !self.playing)
-                    .tooltip("Stop process and playback · ⌘.")
-                    .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
-            )
-            .child(divider(p))
-            .child(
-                Button::new("theme")
-                    .small()
-                    .ghost()
-                    .icon(if cx.theme().is_dark() {
-                        IconName::Sun
-                    } else {
-                        IconName::Moon
-                    })
-                    .tooltip("Switch light / dark appearance")
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx))),
-            )
-            .child(
-                Button::new("inspector-toggle")
-                    .small()
-                    .ghost()
-                    .icon(IconName::PanelRight)
-                    .tooltip("Toggle inspector · ⌘I")
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_inspector(window, cx))),
-            );
-        TitleBar::new()
-            .h(px(52.))
-            .bg(p.background)
-            .border_color(p.line)
-            .child(controls)
-            .into_any_element()
-    }
     fn phases(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         div()
             .h(px(48.))
@@ -377,21 +170,27 @@ impl Workbench {
             .into_any_element()
     }
     fn source_panel(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let file = self
-            .path
-            .as_ref()
-            .and_then(|v| v.file_name())
-            .map_or(self.language.untitled().into(), |v| {
-                v.to_string_lossy().into_owned()
-            });
+        let file = self.path.as_ref().map_or_else(
+            || self.document_name(),
+            |path| {
+                self.project
+                    .as_ref()
+                    .and_then(|project| path.strip_prefix(&project.root).ok())
+                    .unwrap_or(path)
+                    .display()
+                    .to_string()
+            },
+        );
         div()
+            .id("source-editor-panel")
+            .test_support()
             .size_full()
             .flex()
             .flex_col()
             .bg(p.panel)
             .child(
                 div()
-                    .h(px(42.))
+                    .h(PANE_HEADER_HEIGHT)
                     .flex_none()
                     .px_3()
                     .flex()
@@ -402,9 +201,59 @@ impl Workbench {
                     .child(Icon::new(IconName::File).size_4().text_color(p.muted))
                     .child(mono(file).text_size(px(12.)).min_w_0().truncate())
                     .when(self.dirty(), |el| {
-                        el.child(div().size(px(5.)).rounded_full().bg(p.blue))
+                        el.child(div().size(px(5.)).rounded_full().bg(p.amber))
                     })
+                    .child(
+                        div()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(p.background)
+                            .border_1()
+                            .border_color(p.line)
+                            .text_size(px(10.))
+                            .text_color(p.muted)
+                            .child(self.language.name()),
+                    )
                     .child(div().flex_1())
+                    .when(!self.pipeline_visible, |header| {
+                        header
+                            .child(
+                                Button::new("find-in-file")
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(gpui_kit::assets::IconName::Search)
+                                    .label("Find")
+                                    .tooltip("Find in file · ⌘F")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.editor
+                                            .update(cx, |state, cx| state.open_search(false, cx));
+                                    })),
+                            )
+                            .child(
+                                Button::new("replace-in-file")
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(gpui_kit::assets::IconName::Replace)
+                                    .label("Replace")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.editor
+                                            .update(cx, |state, cx| state.open_search(true, cx));
+                                    })),
+                            )
+                            .child(
+                                Button::new("word-wrap")
+                                    .xsmall()
+                                    .ghost()
+                                    .label("Wrap")
+                                    .when(self.word_wrap, |b| b.text_color(p.blue))
+                                    .tooltip("Toggle word wrap")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_word_wrap(window, cx)
+                                    })),
+                            )
+                            .child(divider(p))
+                    })
                     .when(self.language == Language::Rust, |el| {
                         el.child(
                             Button::new("format-rust")
@@ -420,55 +269,56 @@ impl Workbench {
                                 .on_click(cx.listener(|this, _, _, cx| this.format_source(cx))),
                         )
                     })
-                    .child(hint(self.language.name(), p)),
+                    .child(
+                        Button::new("inspect-selected-code")
+                            .xsmall()
+                            .ghost()
+                            .label("Inspect")
+                            .disabled(self.selected_code(cx).is_none())
+                            .tooltip("Inspect selected code · ⌘⇧I")
+                            .on_click(cx.listener(|this, _, _, cx| this.inspect_selected_code(cx))),
+                    ),
             )
             .child(
                 div().flex_1().min_h_0().pt_3().child(
                     Editor::new(&self.editor)
                         .size_full()
-                        .text_size(px(13.))
+                        .text_size(px(f32::from(self.settings.editor_font_size)))
                         .font_family("Menlo")
+                        .appearance(self.settings.background == BackgroundPreference::Opaque)
                         .bordered(false)
                         .aria_label(format!("{} source code", self.language.name())),
                 ),
             )
-            .child(
-                div()
-                    .px_3()
-                    .py_3()
-                    .border_t_1()
-                    .border_color(p.line)
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .child(if !self.language.compilable() {
-                                "UTF-8 text"
-                            } else if self.language == Language::Rust {
-                                "Rust 2024 · single file"
-                            } else if self.path.is_none() && self.source == EXAMPLES[self.example].1
-                            {
-                                EXAMPLES[self.example].0
-                            } else {
-                                "Mini source"
-                            }),
-                    )
-                    .child(hint(
-                        if !self.language.compilable() {
-                            "⌘F find     ⌘S save"
-                        } else if self.language == Language::Rust {
-                            "⌃Space suggestions     ⌘F find     ⌘⇧F format"
-                        } else {
-                            "let  ·  if / else  ·  while  ·  print"
-                        },
-                        p,
-                    ))
-                    .when(self.language.compilable(), |el| {
-                        el.child(hint("⌘B compile     ⌘R run     ⌘S save", p))
-                    }),
-            )
+            .when(self.pipeline_visible, |el| {
+                el.child(
+                    div()
+                        .px_3()
+                        .py_3()
+                        .border_t_1()
+                        .border_color(p.line)
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .child(if !self.language.compilable() {
+                                    "UTF-8 text"
+                                } else if self.cargo_compile_root().is_some() {
+                                    "Rust · Cargo project"
+                                } else if self.language == Language::Rust {
+                                    "Rust 2024 · single file"
+                                } else if self.path.is_none()
+                                    && self.source == EXAMPLES[self.example].1
+                                {
+                                    EXAMPLES[self.example].0
+                                } else {
+                                    "Mini source"
+                                }),
+                        ),
+                )
+            })
             .into_any_element()
     }
     fn explorer_panel(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -490,6 +340,8 @@ impl Workbench {
                             let selected = this.explorer_cursor.as_ref() == Some(&row.path);
                             let active = this.path.as_ref() == Some(&row.path)
                                 && matches!(row.kind, RowKind::File);
+                            let unsaved = matches!(row.kind, RowKind::File)
+                                && this.has_unsaved_path(&row.path);
                             let name = row
                                 .path
                                 .file_name()
@@ -559,7 +411,12 @@ impl Workbench {
                                     RowKind::Notice(text) => text.clone(),
                                     _ => name,
                                 }))
-                                .when(active, |el| {
+                                .when(unsaved, |el| {
+                                    el.child(
+                                        div().size(px(5.)).flex_none().rounded_full().bg(p.amber),
+                                    )
+                                })
+                                .when(!unsaved && active, |el| {
                                     el.child(
                                         div().size(px(5.)).flex_none().rounded_full().bg(p.blue),
                                     )
@@ -583,7 +440,6 @@ impl Workbench {
                 .flex_col()
                 .gap_3()
                 .child(div().text_size(px(13.)).child("Open a project folder"))
-                .child(hint("Browse folders and select a file to edit.", p))
                 .child(
                     Button::new("open-project-empty")
                         .small()
@@ -620,7 +476,7 @@ impl Workbench {
             }))
             .child(
                 div()
-                    .h(px(42.))
+                    .h(PANE_HEADER_HEIGHT)
                     .flex_none()
                     .px_3()
                     .flex()
@@ -631,9 +487,17 @@ impl Workbench {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .text_size(px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Project"),
+                            .truncate()
+                            .child(
+                                self.project
+                                    .as_ref()
+                                    .and_then(|project| project.root.file_name())
+                                    .map(|name| name.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| "Project".into()),
+                            ),
                     )
                     .child(
                         Button::new("open-project")
@@ -655,32 +519,7 @@ impl Workbench {
                             .on_click(cx.listener(|this, _, _, cx| this.refresh_project(cx))),
                     ),
             )
-            .when(self.project.is_some(), |el| {
-                el.child(
-                    div().px_2().py_1().child(
-                        Button::new("analyze-codebase")
-                            .small()
-                            .w_full()
-                            .label(if self.analysis.running {
-                                "Analyzing…"
-                            } else if self.analysis.report.is_some() {
-                                "View analysis"
-                            } else {
-                                "Analyze Codebase"
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.analyze_project(cx))),
-                    ),
-                )
-            })
             .child(div().flex_1().min_h_0().py_1().child(content))
-            .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .border_t_1()
-                    .border_color(p.line)
-                    .child(hint("↑ ↓ select · ← → folders · ↵ open", p)),
-            )
             .into_any_element()
     }
     fn rust_panel(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -691,10 +530,11 @@ impl Workbench {
             Phase::Ir => "rustc MIR · control flow",
             Phase::Optimization => "rustc MIR · recorded optimization snapshots",
             Phase::Codegen => "rustc LLVM backend · ARM64",
+            Phase::Native if self.cargo_compile_root().is_some() => "Cargo build · tool results",
             Phase::Native => "Native build · tool results",
         };
         let mut tabs = div()
-            .h(px(42.))
+            .h(PANE_HEADER_HEIGHT)
             .flex_none()
             .px_3()
             .flex()
@@ -712,18 +552,26 @@ impl Workbench {
                     .child(title),
             );
         let cycles = self.phase == Phase::Codegen && self.cycles_view;
+        let mut view_group = div()
+            .flex()
+            .items_center()
+            .gap_0p5()
+            .p_0p5()
+            .rounded_md()
+            .bg(p.background)
+            .border_1()
+            .border_color(p.line);
         if self.phase == Phase::Codegen {
-            tabs = tabs.child(self.cycles_button(p, cx));
+            view_group = view_group.child(self.cycles_button(p, cx));
         }
         for (index, label) in ["Diagram", "Raw output"].into_iter().enumerate() {
-            tabs = tabs.child(
+            let active = !cycles && self.text_view == (index == 1);
+            view_group = view_group.child(
                 Button::new(("rust-view", index))
                     .xsmall()
                     .ghost()
                     .label(label)
-                    .when(!cycles && self.text_view == (index == 1), |b| {
-                        b.text_color(p.blue)
-                    })
+                    .when(active, |b| b.text_color(p.blue).bg(p.panel))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if this.phase == Phase::Codegen {
                             this.cycles_view = false;
@@ -733,6 +581,7 @@ impl Workbench {
                     })),
             );
         }
+        tabs = tabs.child(view_group);
         if cycles {
             return div()
                 .size_full()
@@ -742,8 +591,16 @@ impl Workbench {
                 .child(div().flex_1().min_h_0().child(self.cycles_panel(p, cx)))
                 .into_any_element();
         }
+        tabs = tabs.child(divider(p));
         if self.text_view && self.rust_report.is_some() {
             let alternate = match self.phase {
+                _ if self
+                    .rust_report
+                    .as_ref()
+                    .is_some_and(|report| report.cargo_success.is_some()) =>
+                {
+                    None
+                }
                 Phase::Ir => Some("LLVM IR"),
                 Phase::Optimization => Some("MIR before"),
                 Phase::Native => Some("Disassembly"),
@@ -792,7 +649,8 @@ impl Workbench {
                 .size_full()
                 .bordered(false)
                 .font_family("Menlo")
-                .text_size(px(12.))
+                .text_size(px(f32::from(self.settings.editor_font_size)))
+                .appearance(self.settings.background == BackgroundPreference::Opaque)
                 .aria_label("Actual rustc stage output")
                 .into_any_element()
         } else {
@@ -820,7 +678,7 @@ impl Workbench {
                     if self.rust_report.is_some() {
                         "No Rust compiler diagnostics."
                     } else {
-                        "Build with ⌘B to check your Rust source."
+                        "No build data"
                     },
                     p,
                 ))
@@ -875,31 +733,51 @@ impl Workbench {
     }
     fn center_panel(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         if let Language::Other(d) = self.language {
-            let mut tabs = div()
-                .h(px(42.))
-                .flex_none()
-                .px_2()
+            let mut view_group = div()
                 .flex()
-                .gap_1()
                 .items_center()
-                .bg(p.panel)
-                .border_b_1()
+                .gap_0p5()
+                .p_0p5()
+                .rounded_md()
+                .bg(p.background)
+                .border_1()
                 .border_color(p.line);
             for (i, label) in [Some("Syntax tree"), d.artifact()]
                 .into_iter()
                 .flatten()
                 .enumerate()
             {
-                tabs = tabs.child(
+                let active = self.inspection == Some(label);
+                view_group = view_group.child(
                     Button::new(("inspect-file", i))
                         .xsmall()
                         .ghost()
                         .label(label)
-                        .when(self.inspection == Some(label), |b| b.text_color(p.blue))
+                        .when(active, |b| b.text_color(p.blue).bg(p.panel))
                         .disabled(self.running || self.compiling)
                         .on_click(cx.listener(move |this, _, _, cx| this.inspect_file(i != 0, cx))),
                 );
             }
+            let tabs = div()
+                .h(PANE_HEADER_HEIGHT)
+                .flex_none()
+                .px_3()
+                .flex()
+                .gap_2()
+                .items_center()
+                .bg(p.panel)
+                .border_b_1()
+                .border_color(p.line)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .child(format!("{} inspection", d.name())),
+                )
+                .child(view_group);
             let content = if self.compiling || self.inspection.is_none() {
                 div()
                     .p_4()
@@ -915,7 +793,8 @@ impl Workbench {
                     .size_full()
                     .bordered(false)
                     .font_family("Menlo")
-                    .text_size(px(12.))
+                    .text_size(px(f32::from(self.settings.editor_font_size)))
+                    .appearance(self.settings.background == BackgroundPreference::Opaque)
                     .into_any_element()
             };
             return div()
@@ -938,10 +817,6 @@ impl Workbench {
                 .bg(p.canvas)
                 .child(Icon::new(IconName::File).size(px(32.)).text_color(p.muted))
                 .child(div().text_size(px(16.)).child("Text file"))
-                .child(hint(
-                    "Select a supported source file to inspect its syntax.",
-                    p,
-                ))
                 .into_any_element();
         }
         if self.language == Language::Rust {
@@ -955,7 +830,7 @@ impl Workbench {
             _ => None,
         };
         let mut header = div()
-            .h(px(42.))
+            .h(PANE_HEADER_HEIGHT)
             .flex_none()
             .px_3()
             .flex()
@@ -972,18 +847,27 @@ impl Workbench {
             )
             .child(div().flex_1());
         let cycles = self.phase == Phase::Codegen && self.cycles_view;
+        let mut view_group = div()
+            .flex()
+            .items_center()
+            .gap_0p5()
+            .p_0p5()
+            .rounded_md()
+            .bg(p.background)
+            .border_1()
+            .border_color(p.line);
         if self.phase == Phase::Codegen {
-            header = header.child(self.cycles_button(p, cx));
+            view_group = view_group.child(self.cycles_button(p, cx));
         }
         if let Some((main, alternate)) = subviews {
-            header = header
+            view_group = view_group
                 .child(
                     Button::new("detail-main")
                         .xsmall()
                         .ghost()
                         .label(main)
                         .when(!cycles && self.mode == DetailMode::Main, |b| {
-                            b.text_color(p.blue)
+                            b.text_color(p.blue).bg(p.panel)
                         })
                         .on_click(cx.listener(|this, _, _, cx| {
                             if this.phase == Phase::Codegen {
@@ -998,7 +882,7 @@ impl Workbench {
                         .ghost()
                         .label(alternate)
                         .when(!cycles && self.mode == DetailMode::Alternate, |b| {
-                            b.text_color(p.blue)
+                            b.text_color(p.blue).bg(p.panel)
                         })
                         .on_click(cx.listener(|this, _, _, cx| {
                             if this.phase == Phase::Codegen {
@@ -1007,6 +891,9 @@ impl Workbench {
                             this.change_mode(DetailMode::Alternate, cx)
                         })),
                 );
+        }
+        if self.phase == Phase::Codegen || subviews.is_some() {
+            header = header.child(view_group);
         }
         if cycles {
             return div()
@@ -1106,12 +993,12 @@ impl Workbench {
                 .child(div().text_size(px(16.)).child(if self.compiling {
                     "Collecting actual compiler artifacts…"
                 } else {
-                    if self.language == Language::Rust && self.rust_report.is_some() { "Compiler did not emit this stage" } else { "Compile to explore the pipeline" }
+                    if self.language == Language::Rust && self.rust_report.is_some() {
+                        "Compiler did not emit this stage"
+                    } else {
+                        "Compile to explore the pipeline"
+                    }
                 }))
-                .child(hint(
-                    if self.language == Language::Rust && self.rust_report.is_some() { "Inspect Diagnostics, Build log, or Raw output. Earlier successful stages remain available." } else { "Edit the source or choose an example, then press ⌘B." },
-                    p,
-                ))
                 .into_any_element();
         }
         let viewport = self.viewport.clone();
@@ -1280,8 +1167,7 @@ impl Workbench {
                             self.diagram.edges.len()
                         ),
                         p,
-                    ))
-                    .child(hint("Drag to pan · ⌘ scroll to zoom", p)),
+                    )),
             )
             .child(
                 div()
@@ -1520,10 +1406,7 @@ impl Workbench {
                     .items_center()
                     .border_b_1()
                     .border_color(p.line)
-                    .child(hint(
-                        format!("{} artifacts · use Find below to filter", items.len()),
-                        p,
-                    )),
+                    .child(hint(format!("{} artifacts", items.len()), p)),
             )
             .child(
                 uniform_list(
@@ -1679,10 +1562,7 @@ impl Workbench {
                         .child(event.explanation.clone()),
                 );
         } else {
-            body = body.child(hint(
-                "Select a node or step through the trace to inspect compiler state.",
-                p,
-            ));
+            body = body.child(hint("No artifact selected", p));
         }
         if let Some(item) = selected {
             body = body
@@ -1725,17 +1605,20 @@ impl Workbench {
                 }
             }
             if !item.links.is_empty() {
-                body = body.child(hint("Related artifacts", p));
-                for related in &item.links {
-                    let id = *related;
-                    body = body.child(
-                        Button::new(SharedString::from(format!("related-{id}")))
-                            .small()
-                            .ghost()
-                            .label(id.to_string())
-                            .on_click(cx.listener(move |this, _, _, cx| this.select(id, cx))),
-                    );
-                }
+                body = body.child(hint("Related artifacts", p)).child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .children(item.links.iter().map(|related| {
+                            let id = *related;
+                            Button::new(SharedString::from(format!("related-{id}")))
+                                .xsmall()
+                                .outline()
+                                .label(id.to_string())
+                                .on_click(cx.listener(move |this, _, _, cx| this.select(id, cx)))
+                        })),
+                );
             }
         }
         body = body.child(div().flex_1()).child(
@@ -1747,9 +1630,18 @@ impl Workbench {
                 .flex_col()
                 .gap_2()
                 .child(hint("Target", p))
-                .child(mono("arm64-apple-darwin").text_size(px(11.)))
+                .child(
+                    mono(if self.cargo_compile_root().is_some() {
+                        "Cargo configured target"
+                    } else {
+                        "arm64-apple-darwin"
+                    })
+                    .text_size(px(11.)),
+                )
                 .child(hint(
-                    if self.language == Language::Rust {
+                    if self.cargo_compile_root().is_some() {
+                        "Rust · Cargo project profile"
+                    } else if self.language == Language::Rust {
                         "Rust 2024 · nightly rustc artifacts"
                     } else {
                         "64-bit integers · lexical scopes"
@@ -1764,7 +1656,7 @@ impl Workbench {
             .bg(p.panel)
             .child(
                 div()
-                    .h(px(42.))
+                    .h(PANE_HEADER_HEIGHT)
                     .flex_none()
                     .px_3()
                     .flex()
@@ -1773,9 +1665,22 @@ impl Workbench {
                     .border_color(p.line)
                     .child(
                         div()
+                            .flex_1()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(12.))
                             .child("Inspector"),
+                    )
+                    .child(
+                        Button::new("inspector-close")
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::Close)
+                            .tooltip("Hide inspector · ⌘I")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.toggle_inspector(window, cx)
+                                }),
+                            ),
                     ),
             )
             .child(body)
@@ -1888,13 +1793,13 @@ impl Workbench {
                     ))
                     .tooltip("Change playback speed")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.speed = match this.speed {
+                        let speed = match this.speed {
                             1 => 2,
                             2 => 4,
                             4 => 8,
                             _ => 1,
                         };
-                        cx.notify();
+                        this.set_replay_speed(speed, cx);
                     })),
             )
             .into_any_element()
@@ -1910,35 +1815,73 @@ impl Workbench {
             .bg(p.background)
             .border_b_1()
             .border_color(p.line);
-        for (index, (tab, label)) in [
-            (BottomTab::Trace, "Trace"),
-            (BottomTab::Diagnostics, "Diagnostics"),
-            (BottomTab::Build, "Build log"),
-            (BottomTab::Output, "Output"),
+        let diagnostic_count = if self.language == Language::Rust {
+            self.rust_report.as_ref().map_or(0, |r| r.diagnostics.len())
+        } else {
+            self.report.as_ref().map_or(0, |r| r.diagnostics.len())
+        };
+        let has_errors = if self.language == Language::Rust {
+            self.rust_report
+                .as_ref()
+                .is_some_and(|r| r.diagnostics.iter().any(|d| !d.warning))
+        } else {
+            diagnostic_count > 0
+        };
+        let show_trace = self.language.compilable() || self.bottom == BottomTab::Trace;
+        let primary_tabs: Vec<(BottomTab, String)> = [
+            show_trace.then(|| (BottomTab::Trace, "Trace".to_string())),
+            Some((
+                BottomTab::Diagnostics,
+                if diagnostic_count > 0 {
+                    format!("Diagnostics ({diagnostic_count})")
+                } else {
+                    "Diagnostics".to_string()
+                },
+            )),
+            Some((BottomTab::Build, "Build log".to_string())),
+            Some((BottomTab::Output, "Output".to_string())),
         ]
         .into_iter()
-        .enumerate()
-        {
-            let label = if tab == BottomTab::Diagnostics && self.language == Language::Rust {
-                format!(
-                    "Diagnostics ({})",
-                    self.rust_report.as_ref().map_or(0, |r| r.diagnostics.len())
-                )
+        .flatten()
+        .collect();
+        for (index, (tab, label)) in primary_tabs.into_iter().enumerate() {
+            let active = self.bottom == tab;
+            let tint = if tab == BottomTab::Diagnostics && diagnostic_count > 0 {
+                if has_errors { p.red } else { p.amber }
             } else {
-                label.to_string()
+                p.blue
             };
             tabs = tabs.child(
                 Button::new(("bottom-tab", index))
                     .xsmall()
                     .ghost()
                     .label(label)
-                    .when(self.bottom == tab, |b| b.text_color(p.blue))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .when(active, |b| b.text_color(tint).bg(p.panel))
+                    .when(
+                        !active && tab == BottomTab::Diagnostics && diagnostic_count > 0,
+                        |b| b.text_color(tint),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let from_terminal = this.bottom == BottomTab::Terminal;
                         this.bottom = tab;
+                        if from_terminal {
+                            this.focus_workspace(window, cx);
+                        }
                         cx.notify();
                     })),
             );
         }
+        tabs = tabs.child(divider(p)).child(
+            Button::new(("bottom-tab", 99usize))
+                .xsmall()
+                .ghost()
+                .icon(gpui_kit::assets::IconName::Terminal)
+                .label("Terminal")
+                .when(self.bottom == BottomTab::Terminal, |b| {
+                    b.text_color(p.blue).bg(p.panel)
+                })
+                .on_click(cx.listener(|this, _, window, cx| this.show_terminal(window, cx))),
+        );
         tabs = tabs.child(div().flex_1());
         if self.bottom == BottomTab::Trace {
             tabs = tabs
@@ -1984,7 +1927,23 @@ impl Workbench {
                         })),
                 );
         }
+        if self.bottom == BottomTab::Terminal {
+            tabs = tabs.child(self.terminal_controls(p, cx));
+        }
+        tabs = tabs.child(divider(p)).child(
+            Button::new("bottom-close")
+                .xsmall()
+                .ghost()
+                .icon(IconName::Close)
+                .tooltip("Hide panel · ⌘J / ⌃`")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.output_visible = false;
+                    this.focus_workspace(window, cx);
+                    cx.notify();
+                })),
+        );
         let content = match self.bottom {
+            BottomTab::Terminal => self.terminal_panel(p, cx),
             BottomTab::Trace => self.trace_list(p, cx),
             BottomTab::Diagnostics if self.language == Language::Rust => {
                 self.rust_diagnostics(p, cx)
@@ -2004,7 +1963,7 @@ impl Workbench {
                             if self.report.is_some() {
                                 "No compiler diagnostics."
                             } else {
-                                "Compile to inspect diagnostics."
+                                "No build data"
                             },
                             p,
                         ))
@@ -2071,7 +2030,7 @@ impl Workbench {
                             if self.running {
                                 "Program is running…"
                             } else {
-                                "Run the executable to see stdout, stderr, and exit status here."
+                                "No output"
                             },
                             p,
                         ))
@@ -2129,7 +2088,7 @@ impl Workbench {
                     if self.report.is_some() {
                         "No matching operations."
                     } else {
-                        "The compiler trace will appear here."
+                        "No trace data"
                     },
                     p,
                 ))
@@ -2268,9 +2227,8 @@ impl Workbench {
     }
 }
 
-impl Render for Workbench {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::new(cx);
+impl Workbench {
+    fn document_panel(&self, p: Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let narrow =
             window.viewport_size().width < px(if self.explorer_visible { 1420. } else { 1200. });
         let rust = self.language == Language::Rust;
@@ -2282,7 +2240,7 @@ impl Render for Workbench {
                 .flex_col()
                 .child(
                     div()
-                        .h(px(34.))
+                        .h(PANE_HEADER_HEIGHT)
                         .flex_none()
                         .px_2()
                         .flex()
@@ -2349,7 +2307,7 @@ impl Render for Workbench {
                     .child(self.inspector_panel(p, cx)),
             );
         }
-        let upper = div()
+        div()
             .size_full()
             .min_h_0()
             .flex()
@@ -2357,28 +2315,77 @@ impl Render for Workbench {
             .child(div().flex_1().min_h_0().child(horizontal))
             .when(self.language.compilable(), |el| {
                 el.child(self.transport(p, cx))
-            });
-        let body = v_resizable("workbench-rows")
-            .child(
-                resizable_panel()
-                    .size_range(px(260.)..px(4000.))
-                    .child(upper),
-            )
-            .child(
-                resizable_panel()
-                    .size(px(218.))
-                    .size_range(px(100.)..px(520.))
-                    .fixed()
-                    .child(self.bottom_panel(p, cx)),
-            );
-        let body = if self.profiler.visible {
-            self.profiler_panel(p, cx)
-        } else if self.analysis.visible {
-            self.analysis_panel(p, cx)
-        } else {
-            body.into_any_element()
+            })
+            .into_any_element()
+    }
+}
+
+impl Render for Workbench {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = Palette::new(cx, &self.settings);
+        let rust = self.language == Language::Rust;
+        let section = self.active_section();
+        let show_phases =
+            section == Section::Compiler && self.document_open && self.language.compilable();
+        let show_doc_tabs =
+            self.document_open && matches!(section, Section::Editor | Section::Compiler);
+        let upper = match section {
+            Section::Profiler => self.profiler_panel(p, cx),
+            Section::Lab => self.lab_panel(p, cx),
+            Section::Analysis | Section::Graph => {
+                if self.project.is_some() {
+                    self.analysis_panel(p, cx)
+                } else {
+                    self.analysis_empty_state(p, cx)
+                }
+            }
+            Section::Compiler => {
+                if !self.document_open || self.language == Language::Text {
+                    self.empty_surface("empty-compiler", p)
+                } else {
+                    self.document_panel(p, window, cx)
+                }
+            }
+            Section::Editor => {
+                if self.document_open {
+                    self.source_panel(p, cx)
+                } else {
+                    self.empty_surface("empty-editor", p)
+                }
+            }
         };
-        let body = if self.explorer_visible {
+        let body = if self.output_visible
+            && (self.bottom == BottomTab::Terminal
+                || !matches!(
+                    section,
+                    Section::Profiler | Section::Analysis | Section::Graph | Section::Lab
+                )) {
+            v_resizable("workbench-rows")
+                .child(
+                    resizable_panel()
+                        .size_range(px(260.)..px(4000.))
+                        .child(upper),
+                )
+                .child(
+                    resizable_panel()
+                        .size(px(218.))
+                        .size_range(px(100.)..px(520.))
+                        .fixed()
+                        .child(self.bottom_panel(p, cx)),
+                )
+                .into_any_element()
+        } else {
+            upper
+        };
+        let body = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .when(show_doc_tabs, |el| el.child(self.document_tabs(p, cx)))
+            .when(show_phases, |el| el.child(self.phases(p, cx)))
+            .child(div().flex_1().min_h_0().child(body))
+            .into_any_element();
+        let workspace = if self.explorer_visible {
             h_resizable("project-layout")
                 .child(
                     resizable_panel()
@@ -2396,11 +2403,24 @@ impl Render for Workbench {
         } else {
             body
         };
+        let shell = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .child(self.activity_rail(p, cx))
+            .child(div().flex_1().min_w_0().h_full().child(workspace));
         let span = self
             .selected_item()
             .and_then(|v| v.span)
             .or_else(|| self.current_event().and_then(|e| e.span));
-        let location = (if rust {
+        let location = (if !self.document_open
+            || matches!(
+                section,
+                Section::Graph | Section::Analysis | Section::Profiler | Section::Lab
+            ) {
+            None
+        } else if rust || section != Section::Compiler {
             Some(Span {
                 start: self.editor.read(cx).cursor(),
                 end: self.editor.read(cx).cursor(),
@@ -2419,12 +2439,91 @@ impl Render for Workbench {
             .flex_col()
             .text_color(p.text)
             .text_size(px(13.))
-            .bg(p.background)
-            .key_context("RustPiler")
+            .bg(
+                if self.settings.background == BackgroundPreference::Opaque {
+                    p.background
+                } else {
+                    p.background.alpha(0.)
+                },
+            )
+            .key_context("Reonix")
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
+                if event.button == MouseButton::Left {
+                    this.selection_inspection.mouse_down = true;
+                }
+            }))
+            .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, _, _| {
+                if event.button == MouseButton::Left {
+                    this.selection_inspection.mouse_down = false;
+                }
+            }))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.selection_inspection.mouse_down = false;
+                }),
+            )
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key != "escape" {
+                    return;
+                }
+                if this.settings_open {
+                    this.close_settings(window, cx);
+                } else if this.selection_inspection.visible
+                    && !this.terminal.focus.is_focused(window)
+                {
+                    this.dismiss_selection(cx);
+                }
+            }))
+            .on_action(
+                cx.listener(|this, _: &InspectSelection, _, cx| this.inspect_selected_code(cx)),
+            )
+            .on_action(cx.listener(|this, _: &NewFile, window, cx| this.new_file(window, cx)))
             .on_action(cx.listener(|this, _: &NewRust, window, cx| this.new_rust(window, cx)))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                this.close_tab(this.document_id, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle_tab(1, window, cx)))
+            .on_action(
+                cx.listener(|this, _: &PreviousTab, window, cx| this.cycle_tab(-1, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ShowEditor, window, cx| {
+                this.show_section(Section::Editor, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowCompiler, window, cx| {
+                this.show_section(Section::Compiler, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowAnalysis, window, cx| {
+                this.show_section(Section::Analysis, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowProfiler, window, cx| {
+                this.show_section(Section::Profiler, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowLab, window, cx| {
+                this.show_section(Section::Lab, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &TogglePipeline, window, cx| {
+                    this.toggle_pipeline(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &ToggleOutput, window, cx| this.toggle_output(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ToggleTerminal, window, cx| {
+                    this.toggle_terminal(window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &Format, _, cx| this.format_source(cx)))
             .on_action(cx.listener(|this, _: &Compile, _, cx| this.start_compile(cx)))
-            .on_action(cx.listener(|this, _: &Run, _, cx| this.run_program(cx)))
+            .on_action(cx.listener(|this, _: &Run, _, cx| {
+                if this.lab.visible {
+                    this.start_lab(LabAction::Benchmark, cx);
+                } else {
+                    this.run_program(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Quit, window, cx| this.close(window, cx)))
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.navigate_selection(1, cx)))
             .on_action(
@@ -2460,7 +2559,11 @@ impl Render for Workbench {
             )
             .on_action(cx.listener(|this, _: &RefreshProject, _, cx| this.refresh_project(cx)))
             .on_action(cx.listener(|this, _: &Save, window, cx| {
-                this.save_file(SaveMode::Current, window, cx)
+                if this.lab.visible {
+                    this.lab_save_recipe(cx);
+                } else {
+                    this.save_file(SaveMode::Current, window, cx);
+                }
             }))
             .on_action(
                 cx.listener(|this, _: &SaveAs, window, cx| {
@@ -2473,48 +2576,20 @@ impl Render for Workbench {
             .on_action(
                 cx.listener(|this, _: &ToggleTheme, window, cx| this.toggle_theme(window, cx)),
             )
-            .child(self.toolbar(p, window.viewport_size().width < px(1150.), cx))
-            .when(self.language.compilable(), |el| {
-                el.child(self.phases(p, cx))
-            })
-            .child(div().flex_1().min_h_0().child(body))
-            .child(
-                div()
-                    .id("compiler-status")
-                    .role(Role::Status)
-                    .aria_label(self.status.clone())
-                    .h(px(28.))
-                    .flex_none()
-                    .px_4()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .border_t_1()
-                    .border_color(p.line)
-                    .child(div().size(px(5.)).rounded_full().bg(
-                        if self.compiling || self.running {
-                            p.amber
-                        } else if self.native.is_some() {
-                            p.green
-                        } else {
-                            p.muted
-                        },
-                    ))
-                    .child(hint(self.status.clone(), p))
-                    .child(div().flex_1())
-                    .child(mono(location).text_size(px(10.)).text_color(p.muted))
-                    .child(divider(p))
-                    .child(
-                        mono(if !self.language.compilable() {
-                            self.language.name()
-                        } else if rust {
-                            "Rust 2024 / native"
-                        } else {
-                            "Mini / ARM64"
-                        })
-                        .text_size(px(10.))
-                        .text_color(p.muted),
-                    ),
+            .on_action(
+                cx.listener(|this, _: &OpenSettings, window, cx| this.toggle_settings(window, cx)),
             )
+            .child(self.toolbar(p, window.viewport_size().width < px(1150.), cx))
+            .child(shell)
+            .child(self.status_bar(p, location))
+            .when(
+                self.selection_inspection.visible
+                    && !self.analysis.visible
+                    && !self.profiler.visible,
+                |el| el.child(self.selection_popup(p, window, cx)),
+            )
+            .when(self.settings_open, |el| {
+                el.child(self.settings_panel(p, cx))
+            })
     }
 }
