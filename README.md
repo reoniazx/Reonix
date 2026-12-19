@@ -4,6 +4,8 @@ Reonix is a native macOS workbench for exploring how code compiles and where pro
 
 Developers and AI agents can use the same analysis tools through the [CLI and MCP server](#ai-agent-access). The desktop app is built with Rust and GPUI. Its seven-stage compiler view uses nightly rustc artifacts for Rust and a handwritten compiler for Mini.
 
+[Reonix 0.1.0 benchmarks](benchmarks/README.md) cover CLI scan latency and a reproducible before-and-after Performance Lab example.
+
 ## Run
 
 Requires an Apple Silicon Mac, macOS 15 or later, stable Rust 1.98 or later, and Xcode with its command-line tools selected. GPUI renders with Metal. The native compiler uses `xcrun clang` and `xcrun llvm-objdump` from Xcode.
