@@ -257,3 +257,30 @@ fn pairs(n: usize) {
         assert!(!out.stderr.is_empty());
     }
 }
+
+#[test]
+fn heap_sites_pages_saved_python_paths_over_mcp() {
+    let root = tempfile::tempdir().unwrap();
+    let script = root.path().join("buffers.py");
+    std::fs::write(&script, "big=bytearray(200000)\nsmall=bytearray(50000)\n").unwrap();
+    let mut client = Client::start(&root.path().join("lab"));
+    client.request("initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}));
+    client.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let run = client.call(
+        "run_lab",
+        json!({"action":"heap","recipe":{"directory":root.path(),"command":["python3",script]}}),
+    );
+    let mut args = json!({"run_id":run["run_id"],"query":"BUFFERS.PY","limit":1});
+    let page = client.call("heap_sites", args.clone());
+    assert_eq!(page["basis"], "python_live");
+    assert_eq!(page["next_offset"], 1);
+    assert_eq!(page["sites"][0]["location"]["line"], 1);
+    assert!(page["sites"][0]["live_bytes"].as_u64().unwrap() >= 200000);
+    assert!(page["sites"][0]["peak_bytes"].is_null());
+    args["offset"] = json!(1);
+    let next = client.call("heap_sites", args.clone());
+    assert_eq!(next["sites"][0]["location"]["line"], 2);
+    args["sort"] = json!("peak");
+    let err = client.request("tools/call", json!({"name":"heap_sites","arguments":args}));
+    assert_eq!(err["result"]["isError"], true);
+}

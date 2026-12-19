@@ -80,7 +80,7 @@ impl Workbench {
                                         .ghost()
                                         .label("Dev")
                                         .disabled(self.running)
-                                        .when(!view.release, |b| b.text_color(p.blue).bg(p.panel))
+                                        .when(!view.release, |b| b.text_color(p.accent).bg(p.panel))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.profiler.release = false;
                                             cx.notify();
@@ -92,7 +92,7 @@ impl Workbench {
                                         .ghost()
                                         .label("Release")
                                         .disabled(self.running)
-                                        .when(view.release, |b| b.text_color(p.blue).bg(p.panel))
+                                        .when(view.release, |b| b.text_color(p.accent).bg(p.panel))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.profiler.release = true;
                                             cx.notify();
@@ -129,10 +129,10 @@ impl Workbench {
                     .flex_none()
                     .px_4()
                     .py_2()
-                    .bg(p.amber.alpha(0.08))
+                    .bg(p.warning.alpha(0.08))
                     .border_b_1()
                     .border_color(p.line)
-                    .text_color(p.amber)
+                    .text_color(p.warning)
                     .child(message),
             );
         }
@@ -166,7 +166,7 @@ impl Workbench {
                             .min_h_0()
                             .overflow_y_scroll()
                             .p_4()
-                            .text_color(p.red)
+                            .text_color(p.error)
                             .child(error.clone()),
                     )
                     .into_any_element();
@@ -234,7 +234,7 @@ impl Workbench {
                         div()
                             .px_4()
                             .pb_2()
-                            .text_color(p.amber)
+                            .text_color(p.warning)
                             .child(report.note.clone()),
                     )
                 },
@@ -312,6 +312,9 @@ impl Workbench {
                     .min_h_0()
                     .overflow_y_scroll()
                     .p_3()
+                    .when(mode == Mode::Heap, |el| {
+                        el.child(self.allocation_table(report, None, p, cx))
+                    })
                     .child(self.flames(graph, focus, mode, p, cx)),
             )
             .into_any_element()
@@ -344,9 +347,9 @@ impl Workbench {
                 }
                 let percent = width * 100.;
                 let color = if mode == Mode::Cpu {
-                    [p.amber, p.red, p.purple][id % 3]
+                    [p.warning, p.error, p.secondary][id % 3]
                 } else {
-                    [p.green, p.blue, p.purple][id % 3]
+                    [p.success, p.accent, p.secondary][id % 3]
                 };
                 let tooltip = format!(
                     "{} · {:.2}% · {}",
@@ -392,5 +395,248 @@ impl Workbench {
             .flex()
             .flex_col()
             .children(rows.into_iter().rev())
+    }
+}
+
+use crate::profile::{AllocationView, Rank, Report};
+
+fn rank_label(rank: Rank, basis: &str) -> &'static str {
+    match rank {
+        Rank::Bytes => match basis {
+            "allocated" => "Allocated",
+            "python_live" => "Live",
+            "v8_sampled" => "Sampled",
+            _ => "Recorded",
+        },
+        Rank::Live => "Live at exit",
+        Rank::Peak => "Peak live",
+        Rank::Blocks => "Blocks",
+        Rank::Largest => "Largest block",
+        Rank::Freed => "Freed",
+    }
+}
+
+impl Workbench {
+    fn allocation_state(&mut self, lab: bool) -> &mut AllocationView {
+        if lab {
+            &mut self.lab.allocations
+        } else {
+            &mut self.profiler.allocations
+        }
+    }
+
+    pub(super) fn allocation_table(
+        &self,
+        report: &Report,
+        directory: Option<&std::path::Path>,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        const PAGE: usize = 8;
+        let lab = directory.is_some();
+        let view = if lab {
+            &self.lab.allocations
+        } else {
+            &self.profiler.allocations
+        };
+        let rank = view.rank;
+        let basis = report.basis();
+        let target_only = view.target_only;
+        let mut rows = report.sites(rank, "");
+        let has_target = rows.iter().any(|s| s.has_target_frame == Some(true));
+        if target_only {
+            rows.retain(|s| s.has_target_frame == Some(true));
+        }
+        let offset = view.offset;
+        let end = (offset + PAGE).min(rows.len());
+        let max = rows.first().map_or(1, |s| s.value(rank).max(1));
+        let total = report.graph.frames[0].weight;
+        let pages = [
+            ("Previous", offset.saturating_sub(PAGE), offset == 0),
+            ("Next", end, end >= rows.len()),
+        ];
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .flex_1()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Allocation paths"),
+            )
+            .when(has_target, |el| {
+                el.child(
+                    Button::new("allocation-target")
+                        .xsmall()
+                        .outline()
+                        .label("Target only")
+                        .when(target_only, |b| b.primary())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            *this.allocation_state(lab) = AllocationView {
+                                rank,
+                                target_only: !target_only,
+                                ..Default::default()
+                            };
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(hint(format!("{}–{end} of {}", offset + 1, rows.len()), p))
+            .children(pages.into_iter().map(|(label, next, disabled)| {
+                Button::new(label)
+                    .xsmall()
+                    .ghost()
+                    .label(label)
+                    .disabled(disabled)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let state = this.allocation_state(lab);
+                        state.offset = next;
+                        state.selected = None;
+                        cx.notify();
+                    }))
+            }));
+        let controls = div()
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .items_center()
+            .child(hint("Rank by", p))
+            .children(report.ranks().iter().enumerate().map(|(i, &key)| {
+                Button::new(("allocation-rank", i))
+                    .xsmall()
+                    .outline()
+                    .label(rank_label(key, basis))
+                    .when(key == rank, |b| b.primary())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        *this.allocation_state(lab) = AllocationView {
+                            rank: key,
+                            target_only,
+                            ..Default::default()
+                        };
+                        cx.notify();
+                    }))
+            }));
+        let description = match basis {
+            "python_live" => "Live traced blocks after the script · share of recorded bytes",
+            "v8_sampled" => "V8 samples at shutdown · share of sampled bytes",
+            "allocated" => {
+                "Share of cumulative bytes · each path peaks independently · live blocks may still be in use"
+            }
+            _ => "Share of recorded bytes",
+        };
+        let mut table = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pb_2()
+            .min_w_0()
+            .child(header)
+            .child(controls)
+            .child(hint(description, p));
+        for site in rows.iter().skip(offset).take(PAGE) {
+            let id = site.id;
+            let expanded = view.selected == Some(id);
+            let value = site.value(rank);
+            let amount = if rank == Rank::Blocks {
+                value.to_string()
+            } else {
+                bytes(value)
+            };
+            let mut row = div().border_b_1().border_color(p.line).py_1().child(
+                div()
+                    .id(("allocation-site", id))
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(p.accent.alpha(0.08)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.allocation_state(lab).selected = (!expanded).then_some(id);
+                        cx.notify();
+                    }))
+                    .child(hint(if expanded { "▾" } else { "▸" }, p))
+                    .child(mono(site.symbol.to_owned()).flex_1().min_w_0().truncate())
+                    .child(
+                        mono(format!("{:.1}%", site.bytes as f64 * 100. / total as f64))
+                            .text_size(px(11.))
+                            .text_color(p.muted),
+                    )
+                    .child(
+                        div().w(px(76.)).h(px(5.)).bg(p.line).child(
+                            div()
+                                .h_full()
+                                .w(relative(value as f32 / max as f32))
+                                .bg(p.success),
+                        ),
+                    )
+                    .child(mono(amount).text_size(px(12.)).w(px(100.)).text_right()),
+            );
+            if expanded {
+                let mut details = div().pl_4().py_1().flex().flex_col().gap_1();
+                let mut metrics = report
+                    .ranks()
+                    .iter()
+                    .map(|&key| {
+                        let n = site.value(key);
+                        format!(
+                            "{} {}",
+                            rank_label(key, basis),
+                            if key == Rank::Blocks {
+                                n.to_string()
+                            } else {
+                                bytes(n)
+                            }
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                if let Some(n) = site.live_blocks {
+                    metrics.push(format!("{n} live blocks"));
+                }
+                details = details.child(hint(metrics.join("  ·  "), p));
+                let stack = report.callers(id).collect::<Vec<_>>();
+                let base = directory
+                    .or_else(|| self.cargo_root())
+                    .unwrap_or(std::path::Path::new("."));
+                for (i, name) in stack.into_iter().rev().enumerate() {
+                    let location = crate::lab::location(name, base);
+                    details = details.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                mono(name.to_owned())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(11.))
+                                    .id(("allocation-frame", i))
+                                    .truncate()
+                                    .tooltip({
+                                        let label = name.to_owned();
+                                        move |window, cx| {
+                                            Tooltip::new(label.clone()).build(window, cx)
+                                        }
+                                    }),
+                            )
+                            .when_some(location, |el, (path, line)| {
+                                el.child(
+                                    Button::new(("allocation-source", i))
+                                        .ghost()
+                                        .xsmall()
+                                        .label("Source")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.open_at(path.clone(), Some(line), window, cx)
+                                        })),
+                                )
+                            }),
+                    );
+                }
+                row = row.child(details);
+            }
+            table = table.child(row);
+        }
+        table
     }
 }

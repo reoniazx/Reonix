@@ -13,7 +13,7 @@ Visitor mode: Operate. Primary user: compiler developer on an Apple Silicon Mac.
 
 **THESIS:** Make source traceable through real compiler results. Rust and Mini share connected source, seven phases, active representation, inspector, and trace; Rust visualizes actual nightly compiler artifacts.
 
-**OWN-WORLD:** Native developer-tool chrome, restrained cool neutral surfaces, semantic blue/purple/green/amber accents, system sans-serif controls, and monospace code. Borders divide functional regions; compiler diagrams and original emitted text carry the visual interest. Errors are red and warnings amber.
+**OWN-WORLD:** Native developer-tool chrome, black and charcoal surfaces, white and gray text, restrained red accents, system sans-serif controls, and monospace code. Borders divide functional regions; compiler diagrams and original emitted text carry the visual interest. Errors are red and warnings use muted red.
 
 **STORY:** Start in Rust, edit with Tree-sitter highlighting, lexical keyword/document-identifier completion, native brackets/indentation, Format, and file actions. Compile collects real nightly rustc_lexer tokens, AST, HIR/typed THIR, built/lowered MIR and LLVM IR, optimization snapshots, ARM64 assembly, and linked/disassembled native output. Inspect diagrams, Raw output, and source-linked diagnostics; Run builds when necessary. Mini examples retain their original compiler pipeline. Failures preserve actual partial artifacts; absent stages remain absent.
 

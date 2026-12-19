@@ -95,7 +95,7 @@ impl Checker<'_> {
             format!("Push lexical scope {}", id.0),
             Some(span),
             Some(item.id),
-            vec![Change::Put(item)],
+            vec![Change::put(item)],
         )
     }
     fn resolve(&mut self, name: &str, span: Span) -> Result<SymbolId, Diagnostic> {
@@ -219,7 +219,7 @@ impl Checker<'_> {
                     format!("Bind {name} to symbol {} with type {ty}", sid.0),
                     Some(*name_span),
                     Some(item.id),
-                    vec![Change::Put(item)],
+                    vec![Change::put(item)],
                 )?;
                 Type::Unit
             }
@@ -330,7 +330,7 @@ impl Checker<'_> {
             format!("{} has type {ty}", kind.label()),
             Some(span),
             Some(item.id),
-            vec![Change::Put(item)],
+            vec![Change::put(item)],
         )?;
         Ok(ty)
     }

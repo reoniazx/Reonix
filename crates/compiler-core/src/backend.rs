@@ -87,7 +87,7 @@ impl Generator<'_> {
             item.label.clone(),
             self.span,
             Some(item.id),
-            vec![Change::Put(item)],
+            vec![Change::put(item)],
         )
     }
     fn immediate(&mut self, register: &str, value: u64) -> Result<(), Diagnostic> {
@@ -149,7 +149,7 @@ impl Generator<'_> {
                 item.label.clone(),
                 item.span,
                 Some(item.id),
-                vec![Change::Put(item)],
+                vec![Change::put(item)],
             )?;
         }
         let mut value_types = vec![Type::Unit; self.program.value_count];
@@ -178,7 +178,7 @@ impl Generator<'_> {
                         item.label.clone(),
                         item.span,
                         Some(item.id),
-                        vec![Change::Put(item)],
+                        vec![Change::put(item)],
                     )?;
                 }
             }

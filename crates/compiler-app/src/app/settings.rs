@@ -21,9 +21,9 @@ fn gutter_padding_chars(lines: usize) -> usize {
 #[serde(rename_all = "snake_case")]
 pub enum ThemePreference {
     /// Follow the macOS appearance and keep following it while the app runs.
-    #[default]
     System,
     Light,
+    #[default]
     Dark,
 }
 
@@ -67,7 +67,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            theme: ThemePreference::System,
+            theme: ThemePreference::Dark,
             background: BackgroundPreference::Opaque,
             background_opacity: 80,
             editor_font_size: 13,
@@ -324,12 +324,8 @@ impl Workbench {
             self.restore_editor_surfaces(cx);
             return;
         }
-        let gutter = rgb(if cx.theme().is_dark() {
-            0x1b222c
-        } else {
-            0xffffff
-        })
-        .alpha(self.settings.surface_alpha());
+        let gutter = rgb(crate::theme::Colors::new(cx.theme().is_dark()).panel)
+            .alpha(self.settings.surface_alpha());
         let style = &mut Arc::make_mut(&mut Theme::global_mut(cx).highlight_theme).style;
         self.editor_surface_defaults
             .get_or_insert((style.editor_gutter_background, style.editor_active_line));
@@ -547,7 +543,7 @@ mod tests {
         std::fs::write(&path, r#"{"replay_speed": 3}"#).expect("write");
         let loaded = AppSettings::load_from(&path).expect("partial settings");
         assert_eq!(loaded.replay_speed, 4);
-        assert_eq!(loaded.theme, ThemePreference::System);
+        assert_eq!(loaded.theme, ThemePreference::Dark);
         assert_eq!(loaded.background, BackgroundPreference::Opaque);
         assert!(loaded.word_wrap && loaded.auto_inspect);
 

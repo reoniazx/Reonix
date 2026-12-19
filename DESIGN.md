@@ -2,37 +2,43 @@
 name: "Reonix"
 description: "A native macOS compiler workbench with readable representations and connected source provenance."
 colors:
-  dark-background: "#151a21"
-  dark-panel: "#1b222c"
-  dark-canvas: "#10151c"
-  dark-line: "#343f4e"
-  dark-text: "#e3e9f2"
-  dark-muted: "#a0aebe"
-  dark-blue: "#86b2ff"
-  dark-green: "#83d7ba"
-  dark-amber: "#edc583"
-  dark-red: "#ff939b"
-  dark-purple: "#c8adf1"
-  light-background: "#f2f4f7"
+  dark-background: "#101010"
+  dark-panel: "#161616"
+  dark-canvas: "#080808"
+  dark-line: "#333333"
+  dark-text: "#f5f5f5"
+  dark-muted: "#a3a3a3"
+  dark-accent: "#ff646d"
+  dark-success: "#e2e2e2"
+  dark-warning: "#d5a0a2"
+  dark-error: "#ff9299"
+  dark-secondary: "#bdbdbd"
+  light-background: "#f2f2f2"
   light-panel: "#ffffff"
-  light-canvas: "#f8fafc"
-  light-line: "#d8dee8"
-  light-text: "#202d3f"
-  light-muted: "#5c6b7f"
-  light-blue: "#275fb4"
-  light-green: "#146a50"
-  light-amber: "#8e5a12"
-  light-red: "#b62c43"
-  light-purple: "#7144a3"
-  dark-syntax-keyword: "#c8a4f3"
-  light-syntax-keyword: "#7141ac"
-  dark-syntax-literal: "#80d6ba"
-  light-syntax-literal: "#12664d"
-  dark-syntax-comment: "#929dab"
-  light-syntax-comment: "#637080"
-  dark-source-highlight: "#77aaff"
-  light-source-highlight: "#2864c8"
-  diagnostic-underline: "#e05865"
+  light-canvas: "#f8f8f8"
+  light-line: "#d4d4d4"
+  light-text: "#171717"
+  light-muted: "#626262"
+  light-accent: "#b92130"
+  light-success: "#414141"
+  light-warning: "#965156"
+  light-error: "#a31929"
+  light-secondary: "#6b6b6b"
+  dark-syntax-keyword: "#ff646d"
+  light-syntax-keyword: "#b92130"
+  dark-syntax-literal: "#bdbdbd"
+  light-syntax-literal: "#6b6b6b"
+  dark-syntax-comment: "#a3a3a3"
+  light-syntax-comment: "#626262"
+  dark-source-highlight: "#ff646d"
+  light-source-highlight: "#b92130"
+  dark-diagnostic-underline: "#ff9299"
+  light-diagnostic-underline: "#a31929"
+  control-primary-dark: "#c62636"
+  control-primary-light: "#b92130"
+  control-primary-hover: "#a81e2d"
+  control-primary-active: "#951a27"
+  control-primary-text: "#ffffff"
   control-ink: "#171717"
   control-paper: "#fafafa"
   control-ink-hover: "#262626"
@@ -43,8 +49,8 @@ colors:
   control-dark-hover: "#292929"
   control-dark-active: "#212121"
   control-light-active: "#d4d4d4"
-  control-ring-light: "#a3a3a3"
-  control-ring-dark: "#737373"
+  control-ring-light: "#b92130"
+  control-ring-dark: "#ff646d"
 typography:
   title:
     fontFamily: ".SystemUIFont"
@@ -102,27 +108,27 @@ spacing:
   "4": "16px"
 components:
   button-primary:
-    backgroundColor: "{colors.control-ink}"
-    textColor: "{colors.control-paper}"
+    backgroundColor: "{colors.control-primary-light}"
+    textColor: "{colors.control-primary-text}"
     typography: "{typography.command-small}"
     rounded: "{rounded.md}"
     padding: "0 8px"
     height: "24px"
   button-primary-hover:
-    backgroundColor: "{colors.control-ink-hover}"
+    backgroundColor: "{colors.control-primary-hover}"
   button-primary-active:
-    backgroundColor: "{colors.control-ink-active}"
+    backgroundColor: "{colors.control-primary-active}"
   button-primary-dark:
-    backgroundColor: "{colors.control-paper}"
-    textColor: "{colors.control-ink}"
+    backgroundColor: "{colors.control-primary-dark}"
+    textColor: "{colors.control-primary-text}"
     typography: "{typography.command-small}"
     rounded: "{rounded.md}"
     padding: "0 8px"
     height: "24px"
   button-primary-dark-hover:
-    backgroundColor: "{colors.control-paper-hover}"
+    backgroundColor: "{colors.control-primary-hover}"
   button-primary-dark-active:
-    backgroundColor: "{colors.control-paper-active}"
+    backgroundColor: "{colors.control-primary-active}"
   button-ghost:
     backgroundColor: "transparent"
     textColor: "{colors.control-ink}"
@@ -211,40 +217,39 @@ components:
 
 **Creative North Star: "The Native Compiler Workbench"**
 
-Reonix is a precise, compact macOS developer tool. Its visual center is the compiler representation: cool neutral chrome frames code, connected artifacts, and factual explanations. System sans-serif controls and Menlo technical text keep the workspace familiar and readable.
+Reonix is a precise, compact macOS developer tool. Its visual center is the compiler representation: black and charcoal chrome frames code, connected artifacts, and factual explanations. System sans-serif controls and Menlo technical text keep the workspace familiar and readable.
 
-The implemented world follows the confirmed native debugger workspace direction in two modes. Rust opens by default with the same seven-phase rail, connected source, diagram, inspector, and trace as Mini. Rust graphs project actual nightly compiler artifacts, with original dumps accessible through Raw output; Mini retains its handwritten compiler's operation trace. Selection connects available source provenance across the workspace. Semantic color marks a compiler phase or a meaningful state. The app follows system light or dark appearance and also offers an explicit appearance switch. Motion comes from deliberate replay, with no custom entrance animation or raster decoration.
+The implemented world follows the confirmed native debugger workspace direction in two modes. Rust opens by default with the same seven-phase rail, connected source, diagram, inspector, and trace as Mini. Rust graphs project actual nightly compiler artifacts, with original dumps accessible through Raw output; Mini retains its handwritten compiler's operation trace. Selection connects available source provenance across the workspace. Semantic color marks a compiler phase or a meaningful state. The app defaults to the black theme and offers light and system appearance options. Motion comes from deliberate replay, with no custom entrance animation or raster decoration.
 
 **Key Characteristics:**
 
 - Dense, resizable native panes with persistent compilation controls and mode-specific inspection.
-- Cool neutral surfaces, thin functional dividers, and restrained semantic color.
+- Black and charcoal surfaces, thin functional dividers, and restrained semantic color.
 - System sans-serif UI paired with Menlo source, artifact labels, and identifiers.
 - Readable phase views and emitted text, deliberate overview zoom, and a direct route back to a selected artifact.
 - Linked source provenance expressed through text, selection, and color together.
 
-This is the implemented native macOS system, captured after the final visual correction. The YAML frontmatter is the normative token layer. `dark-*` and `light-*` keys are appearance pairs; shared `control-*` keys are resolved GPUI Kit 0.9.0 defaults. Pixel measurements mean GPUI logical pixels, independent of screenshot backing resolution. PRODUCT.md retains product truth; the workspace direction contract remains in its surface brief.
+This is the implemented native macOS system, captured after the final visual correction. The YAML frontmatter is the normative token layer. `dark-*` and `light-*` keys are appearance pairs; shared `control-*` keys include native neutral states and Reonix red primary controls. Pixel measurements mean GPUI logical pixels, independent of screenshot backing resolution. PRODUCT.md retains product truth; the workspace direction contract remains in its surface brief.
 
 ## Colors
 
-Cool slate neutrals carry the workspace; small blue, violet, green, amber, and red cues make compiler meaning visible. Source syntax decorations deliberately have their own paired colors instead of borrowing a near-matching phase swatch. The sidecar's eight-step OKLCH ramp strips are synthesized documentation previews; production uses the literal hex tokens in the frontmatter, without a generated tonal scale.
+Black and charcoal own approximately 80% of the visual composition. White and gray technical ink account for approximately 10%, while red accents account for approximately 10%. The light appearance uses neutral white and gray surfaces with the same red accent hierarchy.
 
 ### Primary
 
-- **Provenance Blue** (`dark-blue`, `light-blue`): active text tabs, general navigation, lexing, IR, native-build artifacts, and the CPU mark. Selected trace and artifact-table rows use blue at 10% alpha; trace hover uses 6%.
-- **Source Highlight Blue** (`dark-source-highlight`, `light-source-highlight`): source-range fill at 20% alpha, connecting an artifact or trace event to the editor.
+- **Accent Red** (`dark-accent`, `light-accent`): active phase tabs, navigation, source provenance, lexing, IR, native-build artifacts, and primary actions. Selected trace and artifact-table rows use red at 10% alpha.
+- **Source Highlight** (`dark-source-highlight`, `light-source-highlight`): red source-range fill at 20% alpha, connecting an artifact or trace event to the editor.
 
 ### Secondary
 
-- **Syntax Violet** (`dark-purple`, `light-purple`): parsing and syntax-tree state. The active Parser phase uses this accent rather than a generic selection blue.
-- **Verified Green** (`dark-green`, `light-green`): semantic analysis, ARM64 code-generation artifacts, and a successfully built native status dot.
-- **Source Keyword Violet** and **Source Literal Green** (`*-syntax-keyword`, `*-syntax-literal`): actual Mini token decorations in the Menlo editor.
+- **Secondary Ink** (`dark-secondary`, `light-secondary`): parsing and syntax-tree state.
+- **Verified Ink** (`dark-success`, `light-success`): semantic analysis, code generation, and successful native status.
+- **Source Keywords and Literals** (`*-syntax-keyword`, `*-syntax-literal`): red keywords, neutral literals, and muted comments.
 
 ### Tertiary
 
-- **Transformation Amber** (`dark-amber`, `light-amber`): optimization, changed artifacts, Rust warning cues, and the busy compilation or native-run status dot.
-- **Diagnostic Red** (`dark-red`, `light-red`): error icons and locations, clicked Mini diagnostic ranges, stderr, and stderr-prefixed build lines.
-- **Diagnostic Underline** (`diagnostic-underline`): the shared compiler-error wavy underline; it remains a separate editor decoration token.
+- **Warning Rose** (`dark-warning`, `light-warning`): optimization, changed artifacts, warning cues, and busy states.
+- **Diagnostic Red** (`dark-error`, `light-error`): error icons, locations, stderr, and compiler-error underlines (`*-diagnostic-underline`).
 
 ### Neutral
 
@@ -258,9 +263,9 @@ Cool slate neutrals carry the workspace; small blue, violet, green, amber, and r
 | Supporting ink | `dark-muted`, `light-muted` | Explanations, metadata, graph details, hints, and graph connectors. |
 | Source comment | `dark-syntax-comment`, `light-syntax-comment` | Mini comments in the editor. |
 
-**Native control neutrals.** `control-ink` and `control-paper` exchange fill and foreground roles between light and dark primary buttons. Their hover and active tokens, the dark ghost surfaces, input border, and focus-ring colors come from the pinned GPUI Kit theme. They are intentionally distinct from the app-owned slate panel palette. The code editor and text input also retain GPUI Kit's editor/input surface, caret, selection, and muted-text behavior; do not replace those defaults by inference from a surrounding panel.
+**Native controls.** Primary buttons use red fills and white text. Ghost controls retain neutral hover and pressed states. Focus rings, caret, selections, and editor syntax follow the shared theme.
 
-**The Semantic Color Rule.** Use blue for navigation and provenance, violet for parsing, green for semantic and code-generation state, amber for transformations, work in progress, or warnings, and red for errors. Keep the main command fills neutral.
+**The Semantic Color Rule.** Use red for navigation, provenance and errors, neutral ink for successful and secondary states, and muted red for warnings and changes. Labels and icons identify the meaning of each state.
 
 ## Typography
 
@@ -314,7 +319,7 @@ The native macOS title bar and command toolbar share one 52px row. Native traffi
 
 When the viewport width is strictly below 1200px, Diagram and Inspector become tabs sharing the middle pane; a separate right inspector is absent. With the project explorer visible, this threshold is 1420px. At or above the applicable threshold, the inspector is a separate pane when enabled. This applies to both modes and is a desktop window adaptation; no mobile platform layout is defined.
 
-The project explorer inherits the existing panel surface, dividers, system typography, native folder/file controls, and blue selection cues. Indented rows express directory depth, disclosure arrows expose folder state, and a compact header holds Open Project and Refresh. The existing editor remains adjacent to the tree; project browsing adds no new palette, type scale, or control language.
+The project explorer inherits the existing panel surface, dividers, system typography, native folder/file controls, and red selection cues. Indented rows express directory depth, disclosure arrows expose folder state, and a compact header holds Open Project and Refresh. The existing editor remains adjacent to the tree; project browsing adds no new palette, type scale, or control language.
 
 The graph camera refits to actual viewport changes while it remains in a fitted mode. Manual pan, scroll pan, manual zoom, or Focus selection leaves fitted mode. Phase changes and representation-mode changes restore readable phase fit. Automatic fits stop at 120%; manual zoom spans 12–200%. These are camera behaviors, not typography tokens.
 
@@ -340,7 +345,7 @@ Native and restrained. Compile and Replay use the filled primary variant. Run, S
 
 - **Shape and density:** medium corners; small label buttons are 24px high with 8px horizontal padding, while extra-small label buttons are 20px high with 4px horizontal padding. Icon-only controls are square at the corresponding height.
 - **Primary:** neutral ink/paper pairs invert with appearance. Hover and pressed states use the documented native control neutrals. The app does not override the toolkit's border, icon, or focus mechanism.
-- **Ghost:** transparent at rest, neutral tonal hover and pressed backgrounds. Active text tabs use app blue instead of adding a filled primary treatment.
+- **Ghost:** transparent at rest, neutral tonal hover and pressed backgrounds. Active text tabs use app red instead of adding a filled primary treatment.
 - **Focus and unavailable state:** native toolkit controls provide a focus ring and disabled styling. The current toolkit default uses a 3px outside ring at 50% ring-color alpha. Unavailable Run, Stop, replay, and step actions retain their button identity while losing activation.
 
 ### Phase Navigation
@@ -355,13 +360,13 @@ Find is a native single-line input in the trace header, sized to 240×28px, with
 
 ### Rust Compiler Representations
 
-Diagram and Raw output ghost tabs share the center pane header; blue text identifies the active view. The seven stages project actual nightly `rustc_lexer` tokens, AST, HIR/typed THIR, built/lowered MIR, optimization snapshots, ARM64 assembly, and linked/disassembled native output. Graph selections expose compiler records and available source spans in the inspector. Raw output uses a read-only editor with line numbers and Copy; phase-specific alternate actions expose LLVM IR, MIR before, or Disassembly. Failed compilations retain actual partial artifacts, including error-recovery MIR when emitted, and explain missing stages. Run builds when necessary, then presents program output and exit status below.
+Diagram and Raw output ghost tabs share the center pane header; red text identifies the active view. The seven stages project actual nightly `rustc_lexer` tokens, AST, HIR/typed THIR, built/lowered MIR, optimization snapshots, ARM64 assembly, and linked/disassembled native output. Graph selections expose compiler records and available source spans in the inspector. Raw output uses a read-only editor with line numbers and Copy; phase-specific alternate actions expose LLVM IR, MIR before, or Disassembly. Failed compilations retain actual partial artifacts, including error-recovery MIR when emitted, and explain missing stages. Run builds when necessary, then presents program output and exit status below.
 
 ### Graph Nodes
 
-Precise artifact containers, rather than generic cards. A node uses the panel surface and divider border at rest. Hover changes its border to the phase accent. Selection uses that accent border and a 12% accent blend over the panel; the label also takes the accent. A changed artifact takes amber precedence over its phase color.
+Precise artifact containers, rather than generic cards. A node uses the panel surface and divider border at rest. Hover changes its border to the phase accent. Selection uses that accent border and a 12% accent blend over the panel; the label also takes the accent. A changed artifact takes warning rose precedence over its phase color.
 
-Grouped nodes add a 7% accent header, a divider, and 24px base instruction rows. An active row uses a 16% accent fill, and row hover uses 8%. Changed row text is amber. Node selection connects to the inspector and source highlight; the graph surface owns native keyboard focus and pan/zoom interaction. Explicit Focus centers the selected node at 100%.
+Grouped nodes add a 7% accent header, a divider, and 24px base instruction rows. An active row uses a 16% accent fill, and row hover uses 8%. Changed row text uses warning rose. Node selection connects to the inspector and source highlight; the graph surface owns native keyboard focus and pan/zoom interaction. Explicit Focus centers the selected node at 100%.
 
 ### Inspector and Provenance Snippet
 
@@ -369,9 +374,9 @@ A plain panel presents the current compiler operation, explanation, selected art
 
 ### Trace, Diagnostics, Build Log, and Output
 
-The lower panel uses ghost text tabs and a shared canvas. Both modes show Trace, Diagnostics, Build log, and Output; Rust Diagnostics includes a count. Trace rows are 27px high with aligned event index, phase, operation, and explanation columns. Selection uses a 10% blue fill; hover uses 6%; separators use the divider color at 35% alpha. The list keeps the current record visible during replay. Mini artifact text rows are 32px high, build/output lines 23px, and comparison rows 28px; those heights remain local density choices.
+The lower panel uses ghost text tabs and a shared canvas. Both modes show Trace, Diagnostics, Build log, and Output; Rust Diagnostics includes a count. Trace rows are 27px high with aligned event index, phase, operation, and explanation columns. Selection uses a 10% red fill; hover uses 6%; separators use the divider color at 35% alpha. The list keeps the current record visible during replay. Mini artifact text rows are 32px high, build/output lines 23px, and comparison rows 28px; those heights remain local density choices.
 
-Diagnostics combine an alert icon, source location, and message; red marks errors and amber marks Rust warnings. Rust diagnostics include the compiler's source excerpts and help; clicking a diagnostic selects its source span, and source underlines distinguish errors from warnings. Empty diagnostics, build, output, filtered trace, and uncompiled diagram states use concrete explanatory text. A compile failure retains inspectable state. The status strip uses a dot plus a written status, and the runtime output includes stdout, stderr, and exit status rather than native debugger controls.
+Diagnostics combine an alert icon, source location, and message; red marks errors and muted red marks Rust warnings. Rust diagnostics include the compiler's source excerpts and help; clicking a diagnostic selects its source span, and source underlines distinguish errors from warnings. Empty diagnostics, build, output, filtered trace, and uncompiled diagram states use concrete explanatory text. A compile failure retains inspectable state. The status strip uses a dot plus a written status, and the runtime output includes stdout, stderr, and exit status rather than native debugger controls.
 
 The `.impeccable/design.json` component snippets are portable HTML/CSS previews of the incumbent Mini system for documentation tools. They resolve Rust-held tokens to literal CSS and include light/dark appearance and interactive-state examples. Browser focus styling demonstrates the existing control/selection cues; it does not assert extra per-item native Tab stops or replace GPUI semantics.
 
@@ -396,4 +401,4 @@ The `.impeccable/design.json` component snippets are portable HTML/CSS previews 
 
 ## Performance Lab
 
-The Lab is a dedicated workspace activity using the existing neutral panel surfaces, native controls, Menlo data typography and semantic status colors. A resizable workload editor and persistent history sit beside the result pane. The result pane presents measured statistics, per-launch bars, baseline deltas, hotspots and flame graphs, heap event history, or generated artifact files. Red and green differential frames encode increases and decreases in normalized stack share; tooltips retain exact values. Long-running measurements expose a Stop command and operation log. The experiment directory and recipe remain accessible from the result header.
+The Lab is a dedicated workspace activity using the existing black and charcoal panel surfaces, native controls, Menlo data typography and red and neutral status colors. A resizable workload editor and persistent history sit beside the result pane. The result pane presents measured statistics, per-launch bars, baseline deltas, hotspots and flame graphs, heap event history, or generated artifact files. Red and neutral differential frames encode increases and decreases in normalized stack share; tooltips retain exact values. Long-running measurements expose a Stop command and operation log. The experiment directory and recipe remain accessible from the result header.

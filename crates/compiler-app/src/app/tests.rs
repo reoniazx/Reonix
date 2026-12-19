@@ -445,10 +445,14 @@ fn rust_workspace_build_artifacts_and_stale_results(cx: &mut TestAppContext) {
         assert!(view.read(cx).cycles_view);
         view.update(cx, |this, cx| this.jump_phase(Phase::Ir, window, cx));
         window.render_frame(cx);
+        assert!(view.read(cx).rust_output.read(cx).value().is_empty());
         window.click(("rust-view", 1usize), cx);
         window.click("rust-alternate-output", cx);
         assert_eq!(view.read(cx).rust_output.read(cx).value().as_ref(), llvm);
         view.update(cx, |this, cx| {
+            assert!(this.rust_report.as_ref().unwrap().trace.events.is_empty());
+            this.console.reserve(4096);
+            this.stdout.reserve(65536);
             let stale = this.generation;
             this.source.push_str("// edited\n");
             this.invalidate(cx);
@@ -461,6 +465,9 @@ fn rust_workspace_build_artifacts_and_stale_results(cx: &mut TestAppContext) {
             this.tick(window, cx);
             assert!(this.native.is_none());
             assert!(this.rust_report.is_none());
+            assert!(this.rust_output.read(cx).value().is_empty());
+            assert_eq!(this.console.capacity(), 0);
+            assert_eq!(this.stdout.capacity(), 0);
             assert!(!this.source.contains("stale source"));
         });
     })
@@ -1311,10 +1318,18 @@ fn settings_panel_applies_appearance_background_wrap_and_speed(cx: &mut TestAppC
         assert!(window.find("settings-dialog").visible());
         assert_eq!(view.read(cx).settings, AppSettings::default());
 
+        assert!(cx.theme().is_dark());
+        window.click(("setting-theme", 1usize), cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).settings.theme, ThemePreference::Light);
+        assert!(!cx.theme().is_dark());
+        assert_eq!(cx.theme().theme_name().as_ref(), "Reonix Light");
+
         window.click(("setting-theme", 2usize), cx);
         window.render_frame(cx);
         assert_eq!(view.read(cx).settings.theme, ThemePreference::Dark);
         assert!(cx.theme().is_dark());
+        assert_eq!(cx.theme().theme_name().as_ref(), "Reonix Black");
 
         window.click(("setting-background", 1usize), cx);
         window.render_frame(cx);
@@ -1728,6 +1743,94 @@ fn file_graph_navigates_both_directions_and_opens_editor(cx: &mut TestAppContext
     });
     cx.update_window(handle, |_, _, cx| {
         assert_eq!(view.read(cx).active_section(), Section::Editor)
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn allocation_paths_expand_in_narrow_profiler(cx: &mut TestAppContext) {
+    use crate::profile::{Mode, Report, samples};
+    let (handle, view) = fixture_size(cx, 1000., 680.);
+    cx.update_window(handle, |_,window,cx|{
+        window.render_frame(cx);
+        window.click("profile",cx);
+        view.update(cx,|this,cx|{
+            this.profiler.result=Some(Ok(Report{
+                mode:Mode::Heap,target:"demo".into(),metrics:vec![("V8 sampled heap".into(),"20 B".into())],
+                graph:samples("Call graph:\n    20 Thread_1\n      20 main\n        15 work\n        5 print\n"),
+                note:"V8".into(), heap_history:vec![]
+            }));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click(("allocation-site",3usize),cx);
+        assert_eq!(view.read(cx).profiler.allocations.selected,Some(3));
+        window.render_frame(cx);
+        window.click(("allocation-site",3usize),cx);
+        assert_eq!(view.read(cx).profiler.allocations.selected,None);
+    }).unwrap();
+}
+
+#[gpui_kit::test]
+fn file_graph_aligns_incoming_cards_with_different_name_lengths(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["a.rs", "longer_module_name.rs"] {
+        std::fs::write(dir.path().join(name), "fn run() { work(); }").unwrap();
+    }
+    std::fs::write(dir.path().join("helpers.rs"), "pub fn work(){}").unwrap();
+    let (handle, view) = fixture(cx, 1400.);
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |this, _| show_project(this, dir.path()));
+        window.render_frame(cx);
+        window.click("section-graph", cx);
+        window.render_frame(cx);
+        window.click("rescan", cx);
+    })
+    .unwrap();
+    wait_for_file_work(handle, &view, cx, |this| this.analysis.report.is_some());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let short = window.find(("Used by", 0usize)).bounds();
+        let long = window.find(("Used by", 1usize)).bounds();
+        assert_eq!(short.right(), long.right());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn toolbar_project_scripts_respect_saved_state_and_compiler_view(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("app.js");
+    let manifest = root.join("package.json");
+    std::fs::write(&path, "").unwrap();
+    std::fs::write(
+        &manifest,
+        r#"{"scripts":{"build":"echo built","dev":"echo ready","test":"echo ok"}}"#,
+    )
+    .unwrap();
+    let (handle, view) = fixture(cx, 1280.);
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.set_project(root.into(), cx);
+            this.replace_source(String::new(), Some(path), window, cx);
+            this.show_section(Section::Editor, window, cx);
+            let actions = this.toolbar_tasks();
+            assert_eq!(actions.run.unwrap().label, "npm Dev");
+            assert_eq!(actions.test.unwrap().label, "npm Test");
+            this.source.push(' ');
+            this.start_compile(cx);
+            assert!(!this.running && this.status.contains("Save"));
+            this.source.pop();
+            this.show_section(Section::Compiler, window, cx);
+            assert!(this.toolbar_tasks().build.is_none());
+            assert!(this.toolbar_tasks().run.is_none());
+            this.show_section(Section::Editor, window, cx);
+            std::fs::write(&manifest, "{}").unwrap();
+            this.refresh_project(cx);
+            assert!(this.toolbar_tasks().build.is_none());
+        });
+        window.render_frame(cx);
     })
     .unwrap();
 }

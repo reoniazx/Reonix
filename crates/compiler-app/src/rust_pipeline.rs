@@ -161,8 +161,8 @@ fn lex(dir: &Path, source: &str, token: &Cancellation, report: &mut Compilation)
             );
         }
     }
-    report.raw.insert(Phase::Lexing, tokens_text.clone());
-    std::fs::write(dir.join("tokens.txt"), tokens_text)?;
+    std::fs::write(dir.join("tokens.txt"), &tokens_text)?;
+    report.raw.insert(Phase::Lexing, tokens_text);
     Ok(())
 }
 
@@ -243,9 +243,8 @@ pub fn build(source: &str, optimizing: bool, token: &Cancellation) -> Result<Com
     if result.success() {
         report.mir = std::fs::read_to_string(dir.join("program.mir"))?;
         report.llvm = std::fs::read_to_string(dir.join("program.ll"))?;
-        report.assembly = std::fs::read_to_string(dir.join("program.s"))?;
-        read_assembly(&report.assembly, source, "program.rs", &mut report.trace);
-        report.raw.insert(Phase::Codegen, report.assembly.clone());
+        let assembly = std::fs::read_to_string(dir.join("program.s"))?;
+        read_assembly(&assembly, source, "program.rs", &mut report.trace);
         let bytes = std::fs::metadata(dir.join("program"))?.len();
         build_item(
             &mut report.trace,
@@ -256,8 +255,7 @@ pub fn build(source: &str, optimizing: bool, token: &Cancellation) -> Result<Com
                 dir.join("program").display()
             ),
         );
-        let symbols = report
-            .assembly
+        let symbols = assembly
             .lines()
             .filter_map(|line| {
                 line.trim()
@@ -266,6 +264,7 @@ pub fn build(source: &str, optimizing: bool, token: &Cancellation) -> Result<Com
             })
             .collect::<Vec<_>>()
             .join(",");
+        report.raw.insert(Phase::Codegen, assembly);
         report.log.push_str("Disassembly is restricted to symbols emitted for this crate, excluding linked standard-library internals.\n");
         let disassembled = invoke(
             Command::new("xcrun")
@@ -330,7 +329,7 @@ fn put(trace: &mut Trace, item: VisualItem, operation: &str, explanation: &str) 
         explanation: explanation.into(),
         span: item.span,
         focus: Some(item.id),
-        changes: vec![Change::Put(item)],
+        changes: vec![Change::put(item)],
     });
 }
 fn build_item(trace: &mut Trace, index: usize, label: &str, detail: &str) {
@@ -523,7 +522,6 @@ fn read_mir_dumps(dir: &Path, source: &str, report: &mut Compilation) -> Result<
         }
         let name = path.file_name().context("MIR file name")?.to_string_lossy();
         let text = std::fs::read_to_string(path)?;
-        report.mir_snapshots.insert(name.to_string(), text.clone());
         let phase = if (name.contains(".3-2-")
             && !name.ends_with(".runtime-post-cleanup.after.mir"))
             || name.ends_with(".runtime-optimized.after.mir")
@@ -555,6 +553,11 @@ fn read_mir_dumps(dir: &Path, source: &str, report: &mut Compilation) -> Result<
             &mut next_id,
             &mut report.trace,
         );
+        // Only the optimization view displays individual snapshots. The IR
+        // view uses the combined built MIR, and all dumps stay on disk.
+        if phase == Phase::Optimization {
+            report.mir_snapshots.insert(name.into_owned(), text);
+        }
     }
     Ok(())
 }
@@ -663,7 +666,7 @@ fn read_mir(
                 != detail.lines().skip(2).collect::<Vec<_>>()
         });
         let span = lines.iter().find_map(|line| source_span(line, source));
-        changes.push(Change::Put(VisualItem {
+        changes.push(Change::put(VisualItem {
             id,
             phase,
             kind: ItemKind::Block,
@@ -685,7 +688,7 @@ fn read_mir(
             } else {
                 ArtifactId::OptimizedInstruction(InstructionId(index))
             };
-            changes.push(Change::Put(VisualItem {
+            changes.push(Change::put(VisualItem {
                 id: row_id,
                 phase,
                 kind: ItemKind::Instruction,
@@ -845,7 +848,12 @@ fn read_assembly(text: &str, source: &str, filename: &str, trace: &mut Trace) {
     }
 }
 
-pub fn visual_report(source: &str, report: &Compilation, succeeded: bool) -> CompilationReport {
+/// Transfer the replay history to the workbench, leaving the raw artifacts in place.
+pub fn take_visual_report(
+    source: &str,
+    report: &mut Compilation,
+    succeeded: bool,
+) -> CompilationReport {
     CompilationReport {
         source: source.into(),
         status: if succeeded {
@@ -859,7 +867,7 @@ pub fn visual_report(source: &str, report: &Compilation, succeeded: bool) -> Com
         ir: None,
         optimized: None,
         assembly: None,
-        trace: report.trace.clone(),
+        trace: std::mem::take(&mut report.trace),
         diagnostics: report
             .diagnostics
             .iter()
@@ -918,7 +926,7 @@ mod tests {
         let state = report
             .trace
             .state_at(report.trace.last_in(Phase::Codegen).expect("codegen"));
-        for line in report.assembly.lines() {
+        for line in report.raw[&Phase::Codegen].lines() {
             let label = line.split(';').next().unwrap_or("").trim();
             if label.starts_with('_') && label.ends_with(':') {
                 assert!(
@@ -931,13 +939,13 @@ mod tests {
         }
         assert!(report.raw[&Phase::Semantic].contains("ty: i32"));
         assert!(report.raw[&Phase::Ir].contains("switchInt"));
-        let built = report
-            .mir_snapshots
-            .iter()
-            .find(|(name, _)| {
-                name.starts_with("program.compute.") && name.ends_with(".built.after.mir")
-            })
-            .expect("built MIR");
+        assert!(report.raw[&Phase::Ir].contains(".built.after.mir"));
+        assert!(
+            !report
+                .mir_snapshots
+                .keys()
+                .any(|name| name.ends_with(".built.after.mir"))
+        );
         let optimized = report
             .mir_snapshots
             .iter()
@@ -946,8 +954,20 @@ mod tests {
                     && name.ends_with(".runtime-optimized.after.mir")
             })
             .expect("optimized MIR");
-        assert_ne!(built.1, optimized.1);
+        assert!(!optimized.1.is_empty());
         let artifact = report.native.as_ref().expect("linked executable");
+        let built = std::fs::read_dir(artifact.directory.path().join("mir_dump"))
+            .expect("MIR dumps")
+            .flatten()
+            .find(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with("program.compute.") && name.ends_with(".built.after.mir")
+            })
+            .expect("built MIR");
+        let built = std::fs::read_to_string(built.path()).expect("raw built MIR");
+        assert!(report.raw[&Phase::Ir].contains(&built));
+        assert_ne!(&built, optimized.1);
         assert_eq!(
             std::fs::read_to_string(artifact.directory.path().join("ast-tree.txt"))
                 .expect("raw AST"),

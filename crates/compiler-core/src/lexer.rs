@@ -161,7 +161,7 @@ impl Scanner<'_> {
                 item.detail.clone(),
                 Some(span),
                 Some(item.id),
-                vec![Change::Put(item)],
+                vec![Change::put(item)],
             )
         } else {
             Ok(())

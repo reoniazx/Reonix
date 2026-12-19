@@ -57,6 +57,7 @@ pub(crate) struct LabView {
     pub baseline: Option<LabResult>,
     pub baseline_path: Option<PathBuf>,
     pub show_log: bool,
+    pub allocations: crate::profile::AllocationView,
     pub profile_focus: usize,
     pub show_difference: bool,
     pub case_index: usize,
@@ -89,6 +90,7 @@ impl LabView {
             baseline: None,
             baseline_path: None,
             show_log: false,
+            allocations: Default::default(),
             profile_focus: 0,
             show_difference: false,
             case_index: 0,
@@ -666,6 +668,7 @@ impl Workbench {
                 self.lab.directory = Some(directory);
                 self.lab.result = Some(result);
                 self.lab.profile_focus = 0;
+                self.lab.allocations = Default::default();
                 self.lab.case_index = 0;
                 self.lab.show_difference = false;
                 self.lab.select_baseline();
@@ -684,6 +687,7 @@ impl Workbench {
                 self.lab.result = Some(result);
                 self.lab.directory = Some(directory);
                 self.lab.profile_focus = 0;
+                self.lab.allocations = Default::default();
                 self.lab.case_index = 0;
                 self.lab.show_difference = false;
                 self.lab.select_baseline();

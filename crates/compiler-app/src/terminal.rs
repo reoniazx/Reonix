@@ -294,13 +294,16 @@ impl Drop for Session {
 
 // Named/default terminal colors follow the workbench's light and dark palettes.
 pub fn indexed_color(index: usize, dark: bool) -> Rgb {
+    let p = crate::theme::Colors::new(dark);
+    // Preserve ANSI color identities for program output; theme the terminal chrome
+    // and its default foreground/background with the workbench palette.
     const DARK: [u32; 16] = [
-        0x343f4e, 0xff939b, 0x83d7ba, 0xedc583, 0x86b2ff, 0xc8adf1, 0x80cdda, 0xe3e9f2, 0x758598,
+        0x333333, 0xff9299, 0x83d7ba, 0xedc583, 0x86b2ff, 0xc8adf1, 0x80cdda, 0xf5f5f5, 0x777777,
         0xffb4ba, 0xa6f2d4, 0xffda9e, 0xabcbff, 0xe0c9ff, 0xa8e6ee, 0xffffff,
     ];
     const LIGHT: [u32; 16] = [
-        0x242b35, 0xb42335, 0x14735b, 0x90620a, 0x235bb3, 0x7141ac, 0x147484, 0x6a7686, 0x586675,
-        0xa51e32, 0x0c6a4c, 0x825500, 0x184c9d, 0x603797, 0x126777, 0x303844,
+        0x242424, 0xa31929, 0x14735b, 0x90620a, 0x235bb3, 0x7141ac, 0x147484, 0x666666, 0x626262,
+        0xa51e32, 0x0c6a4c, 0x825500, 0x184c9d, 0x603797, 0x126777, 0x303030,
     ];
     let palette = if dark { DARK } else { LIGHT };
     let value = match index {
@@ -311,28 +314,10 @@ pub fn indexed_color(index: usize, dark: bool) -> Rgb {
             (component(i / 36) << 16) | (component(i / 6 % 6) << 8) | component(i % 6)
         }
         232..=255 => (8 + 10 * (index - 232) as u32) * 0x010101,
-        257 => {
-            if dark {
-                0x10151c
-            } else {
-                0xf8fafc
-            }
-        }
-        268 => {
-            if dark {
-                0xa0aebe
-            } else {
-                0x5c6b7f
-            }
-        }
+        257 => p.canvas,
+        268 => p.muted,
         259..=266 => palette[index - 259],
-        _ => {
-            if dark {
-                0xe3e9f2
-            } else {
-                0x202d3f
-            }
-        }
+        _ => p.text,
     };
     Rgb {
         r: (value >> 16) as u8,

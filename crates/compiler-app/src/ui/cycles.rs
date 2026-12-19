@@ -73,7 +73,7 @@ impl Workbench {
             .xsmall()
             .ghost()
             .label("Cycles")
-            .when(self.cycles_view, |b| b.text_color(p.blue).bg(p.panel))
+            .when(self.cycles_view, |b| b.text_color(p.accent).bg(p.panel))
             .tooltip("Compare estimated ARM64 cycles by source line")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.cycles_view = true;
@@ -153,11 +153,11 @@ impl Workbench {
         for (line, group) in rows {
             let fraction = group.total as f32 / peak as f32;
             let color = if fraction >= 0.75 {
-                p.red
+                p.error
             } else if fraction >= 0.4 {
-                p.amber
+                p.warning
             } else {
-                p.blue
+                p.secondary
             };
             let active = group
                 .instructions
@@ -197,7 +197,7 @@ impl Workbench {
                 .justify_center()
                 .child(
                     mono(group.total.to_string())
-                        .text_color(color)
+                        .text_color(p.text)
                         .font_weight(FontWeight::BOLD),
                 )
                 .child(div().h(px(3.)).w(relative(fraction)).bg(color));

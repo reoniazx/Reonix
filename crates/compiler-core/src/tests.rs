@@ -186,6 +186,9 @@ fn replay_checkpoints_and_determinism() {
     let mut state = trace::VisualState::default();
     for (i, event) in a.trace.events.iter().enumerate() {
         state.apply(event);
+        if let Some(Change::Put(item)) = event.changes.last() {
+            assert!(std::sync::Arc::ptr_eq(item, &state.items[&item.id]));
+        }
         if i % 31 == 0 || i + 1 == a.trace.events.len() {
             assert_eq!(state, a.trace.state_at(i + 1));
         }

@@ -11,6 +11,7 @@ mod project;
 mod rust;
 mod rust_pipeline;
 mod terminal;
+mod theme;
 mod ui;
 
 use gpui_kit::assets::AllAssets;
@@ -109,6 +110,7 @@ fn main() {
 
 fn configure(cx: &mut App) {
     gpui_kit::init(cx);
+    theme::install(cx);
     use gpui_kit::component::input::{
         AutoClosingPair, SyntaxContext, language_config::LanguageConfig, set_language_config,
     };

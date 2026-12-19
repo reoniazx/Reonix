@@ -30,6 +30,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod actions;
 mod documents;
 mod lab;
 use lab::LabView;
@@ -173,6 +174,7 @@ pub struct Workbench {
     pub saved_source: String,
     pub path: Option<PathBuf>,
     pub project: Option<Project>,
+    task_cache: actions::Cache,
     project_document: Option<u64>,
     pub analysis: crate::analysis::Browser,
     pub selection_inspection: selection::SelectionInspection,
@@ -324,6 +326,7 @@ impl Workbench {
             saved_source: initial_source.into(),
             path: None,
             project: None,
+            task_cache: Default::default(),
             project_document: None,
             analysis: Default::default(),
             selection_inspection: Default::default(),
@@ -503,6 +506,27 @@ impl Workbench {
             .as_ref()
             .is_some_and(|r| r.trace.events.iter().any(|e| e.phase == phase))
     }
+    // Drop the backing buffers too: one verbose build should not reserve
+    // its peak console and trace capacity for the rest of the session.
+    fn reset_compilation(&mut self, cx: &mut Context<Self>) {
+        self.report = None;
+        self.rust_report = None;
+        self.run_after_build = false;
+        self.formatting = false;
+        self.native = None;
+        self.state = VisualState::default();
+        self.diagram = Diagram::default();
+        self.trace_rows = Default::default();
+        self.cursor = 0;
+        self.selected = None;
+        self.highlight.clear(cx);
+        self.errors.clear(cx);
+        self.stdout = Default::default();
+        self.stderr = Default::default();
+        self.console = Default::default();
+        self.build_log = Default::default();
+    }
+
     fn invalidate(&mut self, cx: &mut Context<Self>) {
         self.selection_inspection.dismiss();
         self.inspection = None;
@@ -517,22 +541,7 @@ impl Workbench {
         self.compiling = false;
         self.running = false;
         self.playing = false;
-        self.report = None;
-        self.rust_report = None;
-        self.run_after_build = false;
-        self.formatting = false;
-        self.native = None;
-        self.state = VisualState::default();
-        self.diagram = Diagram::default();
-        self.trace_rows.clear();
-        self.cursor = 0;
-        self.selected = None;
-        self.highlight.clear(cx);
-        self.errors.clear(cx);
-        self.stdout.clear();
-        self.stderr.clear();
-        self.console.clear();
-        self.build_log.clear();
+        self.reset_compilation(cx);
         self.status = if !self.language.compilable() {
             "Edited · ⌘S save"
         } else if self.language == Language::Rust {
@@ -579,10 +588,10 @@ impl Workbench {
         }
     }
     pub fn color_source(&mut self, cx: &mut Context<Self>) {
-        let dark = cx.theme().is_dark();
-        let keyword: Hsla = rgb(if dark { 0xc8a4f3 } else { 0x7141ac }).into();
-        let literal: Hsla = rgb(if dark { 0x80d6ba } else { 0x12664d }).into();
-        let comment: Hsla = rgb(if dark { 0x929dab } else { 0x637080 }).into();
+        let colors = crate::theme::Colors::new(cx.theme().is_dark());
+        let keyword: Hsla = rgb(colors.accent).into();
+        let literal: Hsla = rgb(colors.secondary).into();
+        let comment: Hsla = rgb(colors.muted).into();
         if self.language != Language::Mini {
             use crate::external::Tone;
             let colors = self
@@ -698,6 +707,9 @@ impl Workbench {
         cx.notify();
     }
     pub fn start_compile(&mut self, cx: &mut Context<Self>) {
+        if let Some(task) = self.toolbar_tasks().build {
+            return self.start_task(task, cx);
+        }
         if self.lab.active.is_some() {
             return;
         }
@@ -738,22 +750,7 @@ impl Workbench {
         self.compiling = true;
         self.running = false;
         self.playing = false;
-        self.native = None;
-        self.report = None;
-        self.state = VisualState::default();
-        self.diagram = Diagram::default();
-        self.trace_rows.clear();
-        self.cursor = 0;
-        self.selected = None;
-        self.highlight.clear(cx);
-        self.errors.clear(cx);
-        self.build_log.clear();
-        self.stdout.clear();
-        self.stderr.clear();
-        self.console.clear();
-        self.rust_report = None;
-        self.run_after_build = false;
-        self.formatting = false;
+        self.reset_compilation(cx);
         self.status = "Compiling source…".into();
         let generation = self.generation;
         let source = self.source.clone();
@@ -813,6 +810,11 @@ impl Workbench {
         cx.notify();
     }
     pub fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Invalidation can happen without a Window. Release the old editor
+        // buffer on the next tick, before processing new inspection results.
+        if self.rust_report.is_none() && self.inspection.is_none() {
+            self.clear_artifact_editor(window, cx);
+        }
         self.tick_selection(window, cx);
         if self.terminal.poll(cx.theme().is_dark())
             && self.output_visible
@@ -909,9 +911,15 @@ impl Workbench {
                                                 thickness: px(1.),
                                                 color: Some(
                                                     rgb(if d.warning {
-                                                        0xedc583
+                                                        crate::theme::Colors::new(
+                                                            cx.theme().is_dark(),
+                                                        )
+                                                        .warning
                                                     } else {
-                                                        0xe05865
+                                                        crate::theme::Colors::new(
+                                                            cx.theme().is_dark(),
+                                                        )
+                                                        .error
                                                     })
                                                     .into(),
                                                 ),
@@ -923,9 +931,9 @@ impl Workbench {
                                 })
                                 .collect();
                             self.errors.set(styles, cx);
-                            self.report = Some(rust_pipeline::visual_report(
+                            self.report = Some(rust_pipeline::take_visual_report(
                                 &self.source,
-                                &report,
+                                &mut report,
                                 succeeded,
                             ));
                             if cargo && !self.phase_available(self.phase) {
@@ -940,7 +948,6 @@ impl Workbench {
                             self.filter_trace();
                             self.seek(cursor, window, cx);
                             self.fit_graph();
-                            self.show_rust_artifact(self.rust_artifact, window, cx);
                             if std::mem::take(&mut self.run_after_build) && self.native.is_some() {
                                 self.run_program(cx);
                             }
@@ -1014,7 +1021,11 @@ impl Workbench {
                                 HighlightStyle {
                                     underline: Some(UnderlineStyle {
                                         thickness: px(1.),
-                                        color: Some(rgb(0xe05865).into()),
+                                        color: Some(
+                                            rgb(crate::theme::Colors::new(cx.theme().is_dark())
+                                                .error)
+                                            .into(),
+                                        ),
                                         wavy: true,
                                     }),
                                     ..Default::default()
@@ -1289,7 +1300,7 @@ impl Workbench {
                 explanation: detail.into(),
                 span: None,
                 focus: Some(id),
-                changes: vec![Change::Put(item)],
+                changes: vec![Change::put(item)],
             });
         }
     }
@@ -1321,10 +1332,12 @@ impl Workbench {
         };
         self.cursor = cursor.min(report.trace.events.len());
         self.state = report.trace.state_at(self.cursor);
-        let event = self.current_event().cloned();
+        let (phase, focus, span) = self
+            .current_event()
+            .map_or((Phase::Lexing, None, None), |e| (e.phase, e.focus, e.span));
         let old_phase = self.phase;
-        self.phase = event.as_ref().map_or(Phase::Lexing, |e| e.phase);
-        self.selected = event.as_ref().and_then(|e| e.focus);
+        self.phase = phase;
+        self.selected = focus;
         if self.phase != old_phase {
             self.mode = DetailMode::Main;
             self.filter_trace();
@@ -1337,7 +1350,6 @@ impl Workbench {
         if self.phase != old_phase {
             self.fit_graph();
         }
-        let span = event.and_then(|e| e.span);
         self.highlight_span(span, cx);
         let value = if self.event_count() == 0 {
             0.
@@ -1389,12 +1401,7 @@ impl Workbench {
         cx.notify();
     }
     fn highlight_span(&mut self, span: Option<Span>, cx: &mut Context<Self>) {
-        let color: Hsla = rgb(if cx.theme().is_dark() {
-            0x77aaff
-        } else {
-            0x2864c8
-        })
-        .into();
+        let color: Hsla = rgb(crate::theme::Colors::new(cx.theme().is_dark()).accent).into();
         self.highlight.set(
             span.filter(|s| s.start < s.end)
                 .map(|s| {
@@ -1532,7 +1539,7 @@ impl Workbench {
             return None;
         }
         match &self.path {
-            Some(path) if path.starts_with(&project.root) => Some(&project.root),
+            Some(path) if path == &project.root.join("Cargo.toml") => Some(&project.root),
             None if self.project_document == Some(self.document_id) && !self.dirty() => {
                 Some(&project.root)
             }
@@ -1595,6 +1602,9 @@ impl Workbench {
         cx.notify();
     }
     pub fn run_program(&mut self, cx: &mut Context<Self>) {
+        if let Some(task) = self.toolbar_tasks().run {
+            return self.start_task(task, cx);
+        }
         if self.lab.active.is_some() {
             return;
         }
@@ -2278,6 +2288,14 @@ impl Workbench {
         });
         cx.notify();
     }
+    fn clear_artifact_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rust_output.read(cx).text().len() > 0 {
+            self.rust_output
+                .update(cx, |state, cx| state.set_value("", window, cx));
+            self.refresh_rust_output_gutter(cx);
+        }
+    }
+
     pub fn show_rust_artifact(
         &mut self,
         index: usize,
@@ -2285,7 +2303,9 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         self.rust_artifact = index;
-        if let Some(report) = &self.rust_report {
+        if !self.text_view {
+            self.clear_artifact_editor(window, cx);
+        } else if let Some(report) = &self.rust_report {
             let text = if self.phase == Phase::Ir && index == 1 {
                 &report.llvm
             } else if self.phase == Phase::Optimization && index == 1 {

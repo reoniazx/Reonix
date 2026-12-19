@@ -165,7 +165,7 @@ impl Workbench {
                                 .ghost()
                                 .label(format!("Scopes ({})", count(report.scopes.len())))
                                 .when(active_tab == 0, |b| {
-                                    b.text_color(p.blue).bg(p.blue.alpha(0.10))
+                                    b.text_color(p.accent).bg(p.accent.alpha(0.10))
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.analysis.overview = false;
@@ -179,7 +179,7 @@ impl Workbench {
                                 .ghost()
                                 .label(format!("Languages ({})", report.languages.len()))
                                 .when(active_tab == 1, |b| {
-                                    b.text_color(p.blue).bg(p.blue.alpha(0.10))
+                                    b.text_color(p.accent).bg(p.accent.alpha(0.10))
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.analysis.overview = true;
@@ -194,7 +194,7 @@ impl Workbench {
                                     .ghost()
                                     .label(format!("Issues ({})", count(report.issues.len())))
                                     .when(active_tab == 2, |b| {
-                                        b.text_color(p.blue).bg(p.blue.alpha(0.10))
+                                        b.text_color(p.accent).bg(p.accent.alpha(0.10))
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.analysis.issues = true;
@@ -311,7 +311,7 @@ impl Workbench {
                                 .items_center()
                                 .cursor_pointer()
                                 .when(i > 0, |el| el.border_t_1().border_color(p.line))
-                                .hover(|el| el.bg(p.blue.alpha(0.08)))
+                                .hover(|el| el.bg(p.accent.alpha(0.08)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.analysis.select_language(Some(lang));
                                     cx.notify();
@@ -320,7 +320,7 @@ impl Workbench {
                                     div()
                                         .flex_1()
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(p.blue)
+                                        .text_color(p.accent)
                                         .child(lang),
                                 )
                                 .children(values.into_iter().enumerate().map(|(index, n)| {
@@ -402,8 +402,10 @@ impl Workbench {
                             .px_3()
                             .border_b_1()
                             .border_color(p.line.alpha(0.45))
-                            .hover(|el| el.bg(p.blue.alpha(0.08)))
-                            .when(i == this.analysis.selected, |el| el.bg(p.blue.alpha(0.14)))
+                            .hover(|el| el.bg(p.accent.alpha(0.08)))
+                            .when(i == this.analysis.selected, |el| {
+                                el.bg(p.accent.alpha(0.14))
+                            })
                             .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.analysis.selected = i;
@@ -436,7 +438,7 @@ impl Workbench {
                                             .truncate()
                                             .text_right()
                                             .text_color(if row.needs_review() {
-                                                p.amber
+                                                p.warning
                                             } else {
                                                 p.text
                                             }),
@@ -508,7 +510,7 @@ impl Workbench {
                                                     "Sort by estimated loop complexity"
                                                 })
                                                 .when(active, |b| {
-                                                    b.text_color(p.blue).bg(p.blue.alpha(0.10))
+                                                    b.text_color(p.accent).bg(p.accent.alpha(0.10))
                                                 })
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     if this.analysis.by_bindings == (i == 0) {
@@ -564,7 +566,7 @@ impl Workbench {
                             .gap_3()
                             .border_b_1()
                             .border_color(p.line.alpha(0.45))
-                            .hover(|el| el.bg(p.blue.alpha(0.08)))
+                            .hover(|el| el.bg(p.accent.alpha(0.08)))
                             .tooltip(move |window, cx| Tooltip::new(code.clone()).build(window, cx))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_at(file.clone(), Some(line), window, cx)
@@ -586,7 +588,11 @@ impl Workbench {
                                     .gap_1()
                                     .child(
                                         div()
-                                            .text_color(if f.attention { p.amber } else { p.text })
+                                            .text_color(if f.attention {
+                                                p.warning
+                                            } else {
+                                                p.text
+                                            })
                                             .truncate()
                                             .child(f.label.clone()),
                                     )
@@ -636,8 +642,8 @@ impl Workbench {
                             .px_2()
                             .py_1p5()
                             .rounded_md()
-                            .text_color(p.blue)
-                            .hover(|el| el.bg(p.blue.alpha(0.10)))
+                            .text_color(p.accent)
+                            .hover(|el| el.bg(p.accent.alpha(0.10)))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_at(path.clone(), Some(start), window, cx)
                             }))
@@ -774,7 +780,7 @@ impl Workbench {
                                 "Est. Big O",
                                 scope.complexity(),
                                 if scope.needs_review() {
-                                    p.amber
+                                    p.warning
                                 } else {
                                     p.text
                                 },
@@ -804,7 +810,7 @@ impl Workbench {
                                     .ghost()
                                     .label(format!("Findings ({})", scope.findings.len()))
                                     .when(!self.analysis.links, |b| {
-                                        b.text_color(p.blue).bg(p.blue.alpha(0.10))
+                                        b.text_color(p.accent).bg(p.accent.alpha(0.10))
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.analysis.links = false;
@@ -817,7 +823,7 @@ impl Workbench {
                                     .ghost()
                                     .label("Calls & imports")
                                     .when(self.analysis.links, |b| {
-                                        b.text_color(p.blue).bg(p.blue.alpha(0.10))
+                                        b.text_color(p.accent).bg(p.accent.alpha(0.10))
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.analysis.links = true;

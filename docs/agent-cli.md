@@ -83,8 +83,31 @@ Run `reonix agent help <tool>` to check the arguments for each tool.
 | `run_lab` | Run a test, benchmark, CPU profile, heap profile, binary analysis, or compiler analysis. Review recipes first because they can execute local commands. Use only trusted workloads. |
 | `list_lab_runs` | Find saved experiments. |
 | `read_lab_run` | Read a summary by run ID. |
+| `heap_sites` | Rank allocation paths in a saved heap run, filter by stack text and inspect live, peak and freed bytes when available. |
 | `read_lab_artifact` | Search saved files such as assembly listings or logs. |
 | `compare_lab_runs` | Compare runs of the same workload before and after a change. |
+
+### Rank heap allocation paths
+
+Run a trusted workload once, then pass the resulting `run_id` to the read-only `heap_sites` command. A saved Performance Lab heap run works too. MCP accepts the same tool names and JSON arguments.
+
+```sh
+reonix agent run_lab '{"action":"heap","recipe":{"directory":"/path/to/project","command":["./target/debug/my-app"]}}'
+reonix agent heap_sites '{"run_id":"RUN_ID","limit":10}'
+reonix agent heap_sites '{"run_id":"RUN_ID","sort":"live","target_only":true}'
+reonix agent heap_sites '{"run_id":"RUN_ID","query":"parse","sort":"blocks","offset":0,"limit":5}'
+```
+
+Check `basis`, `available_sorts` and `note` before interpreting results. Each row counts allocations ending at one stack path once. The row’s `id` is a frame index in that capture only. `stack` lists up to 16 frames ending at the allocation. Use the saved `report` for deeper stacks. The case-insensitive `query` searches the whole recorded path. Use `location` with `inspect_code` when available. Follow `next_offset` for the next page.
+
+| Basis | Supported ranking and interpretation |
+| --- | --- |
+| `allocated` | New native captures support cumulative `bytes`, allocation count `blocks`, `live` bytes at exit, per-path `peak` live bytes, `largest` individual block and matched `freed` bytes. Use `target_only` to require a frame from the executable. Older captures may only have bytes and counts. |
+| `python_live` | Rank by `bytes` or `blocks` still traced after the script. Only the largest 5,000 tracebacks are stored. |
+| `v8_sampled` | Rank by sampled `bytes` at shutdown. |
+| `recorded` | Older captures without a recognized runtime basis. Check the capture note. |
+
+Unavailable measurements are null. `matched_bytes` includes all matching pages. `percent_of_recorded_bytes` uses the unfiltered total regardless of sort. For native captures use `native_peak_bytes` for the whole recorded heap and `native_live_bytes` for the final live total. Per-path peaks can occur at different times. High allocated and freed totals indicate turnover. Investigate high live totals across comparable workloads before concluding that memory leaks.
 
 ## Example prompt for an AI agent
 

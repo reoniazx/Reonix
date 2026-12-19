@@ -96,7 +96,6 @@ pub struct Compilation {
     pub diagnostics: Vec<Diagnostic>,
     pub mir: String,
     pub llvm: String,
-    pub assembly: String,
     pub log: String,
     pub native: Option<NativeArtifact>,
     pub cargo_success: Option<bool>,
@@ -333,7 +332,7 @@ mod tests {
         let report = build(EXAMPLES[1].1, false, &token).expect("Rust toolchain");
         assert!(report.mir.contains("fn factorial"));
         assert!(report.llvm.contains("define"));
-        assert!(!report.assembly.is_empty());
+        assert!(!report.raw[&compiler_core::trace::Phase::Codegen].is_empty());
         let artifact = report.native.expect("successful Rust build");
         let result = native::execute(
             &mut Command::new(artifact.executable),

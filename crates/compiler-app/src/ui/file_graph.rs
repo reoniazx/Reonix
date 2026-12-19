@@ -65,7 +65,7 @@ impl Workbench {
                             format!("{} scan issues · see Analyze", report.issues.len()),
                             p,
                         )
-                        .text_color(p.amber),
+                        .text_color(p.warning),
                     )
                 }),
         );
@@ -125,8 +125,8 @@ impl Workbench {
                                     .items_center()
                                     .px_3()
                                     .h(px(54.))
-                                    .when(path == selected, |el| el.bg(p.blue.alpha(0.14)))
-                                    .hover(|el| el.bg(p.blue.alpha(0.09)))
+                                    .when(path == selected, |el| el.bg(p.accent.alpha(0.14)))
+                                    .hover(|el| el.bg(p.accent.alpha(0.09)))
                                     .tooltip(move |window, cx| {
                                         Tooltip::new(title.clone()).build(window, cx)
                                     })
@@ -156,9 +156,9 @@ impl Workbench {
                     .p_3()
                     .rounded_lg()
                     .border_1()
-                    .border_color(p.blue)
-                    .bg(p.blue.alpha(0.10))
-                    .child(hint("Selected file", p).text_color(p.blue).mb_2())
+                    .border_color(p.accent)
+                    .bg(p.accent.alpha(0.10))
+                    .child(hint("Selected file", p).text_color(p.accent).mb_2())
                     .child(mono(focus.display().to_string()).whitespace_normal())
                     .child(
                         Button::new("graph-open")
@@ -186,15 +186,15 @@ impl Workbench {
                     .size_full()
                     .min_w(px(558.))
                     .p_3()
-                    .child(self.graph_neighbors("Used by", &links.incoming, p.green, p, cx))
+                    .child(self.graph_neighbors("Used by", &links.incoming, p.success, p, cx))
                     .when(!links.incoming.is_empty(), |el| {
-                        el.child(connector(p.green))
+                        el.child(connector(p.success))
                     })
                     .child(center)
                     .when(!links.outgoing.is_empty(), |el| {
-                        el.child(connector(p.purple))
+                        el.child(connector(p.secondary))
                     })
-                    .child(self.graph_neighbors("Uses", &links.outgoing, p.purple, p, cx)),
+                    .child(self.graph_neighbors("Uses", &links.outgoing, p.secondary, p, cx)),
             );
         body = body.child(
             div()
@@ -278,6 +278,7 @@ impl Workbench {
                                     };
                                     div()
                                         .flex()
+                                        .w_full()
                                         .h(px(88.))
                                         .items_center()
                                         .when(!incoming, |el| el.child(arrow()))

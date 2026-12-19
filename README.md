@@ -94,6 +94,7 @@ The client starts the local subprocess over stdio. Source analysis reads saved f
 | `run_lab` | Run `test`, `benchmark`, `cpu`, `heap`, `binary` or `compiler` with a Lab recipe object or recipe JSON path. Returns a compact result and saved `run_id`. |
 | `list_lab_runs` | Discover completed runs, optionally filtered by workload directory (`project`). |
 | `read_lab_run` | Read a saved run's summary by `run_id`, including top CPU/heap hotspots and raw artifact paths. |
+| `heap_sites` | Rank allocation paths in a saved heap run, filter by stack text and inspect live, peak and freed bytes when available. |
 | `read_lab_artifact` | Search individual lines of saved compiler remarks, assembly, IR, logs and other text artifacts with an optional `query`. |
 | `compare_lab_runs` | Compare `baseline` and `current` run IDs. Checks workload compatibility using the Lab's existing comparison logic and returns median changes, elapsed speedup and regression flags, or changes in normalized stack share. |
 
@@ -143,7 +144,7 @@ The app itself still builds on stable Rust. Inspection was verified with `rustc 
 | 6 ARM64 | The assembly emitted by the rustc LLVM backend; source selections use emitted `.loc` line information where present |
 | 7 Build | Actual rustc exit status, linked executable, command log, and instruction bytes read by `llvm-objdump` for symbols emitted for the current crate |
 
-**6 ARM64 → Cycles** opens a source-to-assembly comparison for both Rust and Mini. Click either side to highlight the source, hover to read truncated text, or click **By line** to sort by estimated cost. The bar shows each line’s total relative to the most expensive mapped line. Blue means below 40%, amber means 40% to under 75%, and red means 75% or more. Unmapped instructions are counted separately. During replay the view includes only instructions reached so far.
+**6 ARM64 → Cycles** opens a source-to-assembly comparison for both Rust and Mini. Click either side to highlight the source, hover to read truncated text, or click **By line** to sort by estimated cost. The bar shows each line’s total relative to the most expensive mapped line. Gray means below 40%, muted rose means 40% to under 75%, and red means 75% or more. Unmapped instructions are counted separately. During replay the view includes only instructions reached so far.
 
 Cycle estimates use a simple teaching model. Each emitted instruction counts once, including instructions on mutually exclusive paths. Divide and square root cost 12, loads 4, selected multiply and floating-point operations 3, stores 2, and other instructions 1. These weights are illustrative. They do not measure hardware cycles, execution frequency, cache effects, instruction overlap, or time inside function calls.
 
@@ -158,7 +159,7 @@ If compilation fails, successful earlier artifacts remain inspectable. Rust may 
 - Type a word or press `⌃Space` for lexical keywords, standard names, macro names, and document identifiers. Semantic method completion and rust-analyzer integration are not implemented.
 - **Format** (`⌘⇧F`) uses rustfmt with edition 2024 and preserves undo history.
 - **Compile** (`⌘B`) collects all available stages and builds the executable. **Run** (`⌘R`) builds when necessary and streams stdout/stderr. **Stop** (`⌘.`) cancels compilation or execution.
-- **Diagnostics** has red errors and amber warnings. Click a diagnostic to select its source span.
+- **Diagnostics** has red errors and muted rose warnings. Click a diagnostic to select its source span.
 - Select a phase, then a graph node to inspect its actual fields and source. Use **Raw output**, Find, Copy, Fit overview, pan/zoom, and the inspector as needed. Optimization toggles rustc `opt-level` 0/2.
 
 The seven-stage standalone Rust inspection compiles the current file as a binary with the standard library. For a saved Rust file inside a Cargo package, Compile uses `cargo build` with the package toolchain, dependencies and profile. The selected file’s lexer and unexpanded AST remain available when the nightly inspection tools are installed. Project builds show Cargo diagnostics and build artifacts; intermediate nightly rustc dumps are available for standalone files. Interactive stdin and debugger breakpoints are unavailable. Compiler/MIR debugging facilities are documented in the [Rust compiler guide](https://rustc-dev-guide.rust-lang.org/mir/debugging.html) and [unpretty reference](https://doc.rust-lang.org/unstable-book/compiler-flags/unpretty.html).
@@ -173,11 +174,22 @@ The editor opens UTF-8 text files, including `.rs`, `.mini`, `Cargo.toml`, and `
 
 When the opened folder contains `Cargo.toml`, **Cargo Run** (`⌘R`) runs `cargo run` from that folder with its manifest. Run directly from the project with no file selected, or select a saved Rust file or the manifest inside the project. Save edits before running. Opening the folder or a project file does not run Cargo. Run only trusted projects because Cargo can execute build scripts and project code. Cargo chooses the default target and prints any errors in **Output**. Cargo runs keep the 1 MiB output limit but have no 10-second deadline. Use **Stop** (`⌘.`) to end a build or long-running app.
 
+### Project commands in the editor
+
+In **Editor**, hover over a project action to see the command and working directory. **⌘B** and **⌘R** follow the toolbar. The **Test** menu can run the project suite directly or open a saved file, selection or function in Lab. Only invoke commands in trusted projects. Opening a file never starts a build or installs dependencies.
+
+- Rust modules use their Cargo package. **Cargo Test** runs the package tests.
+- JavaScript and TypeScript use the nearest `package.json` inside the open folder. The editor prefers `packageManager`, then Bun, pnpm or Yarn lockfiles, then npm. It offers declared scripts for build, dev (or start), and test.
+- Go modules build and test `./...` and run the active main package. Swift packages use SwiftPM. CMake requires an existing `build/CMakeCache.txt` and offers CTest when `build/CTestTestfile.cmake` exists.
+- Python offers `python3 -m pytest` for `pytest.ini` or pytest configuration in `pyproject.toml`.
+
+For external languages, switch to **Compiler** for single-file Inspect and Run. Save project edits before starting a project command. Use **Refresh** after changing manifests or installing tools outside the editor. Project commands stream to Output and can be stopped with **⌘.**.
+
 ### Mixed-language support
 
 **Open Project → Analyze Codebase → Languages** lists file, line, function, binding, loop and review counts by language. Select a language to filter the scope list. **All languages** clears the filter. **Rescan** shows signed changes since the last scan for languages present in both reports. **Calls & imports** lists potential callers, callees and file imports. Names are matched within a language, so overloads and identically named methods can produce multiple candidates. These links do not resolve dependencies across language boundaries.
 
-Rust and Mini retain their original compiler views. For the other languages, source edits trigger local parsing for token colors. **Inspect** (⌘B) opens and refreshes the syntax tree. Compiler output tabs, Run and Profile require a saved file and a local toolchain. External languages use a single entry file from its parent directory. Only use trusted code for tool invocation. The project scanner does not install packages or launch compilers.
+Rust and Mini retain their original compiler views. For the other languages, source edits trigger local parsing for token colors. **Inspect** (⌘B) opens and refreshes the syntax tree. Compiler output tabs, Run and Profile require a saved file and a local toolchain. Single-file Run uses the source file’s parent directory. Only use trusted code for tool invocation. The project scanner does not install packages or launch compilers.
 
 | Source | Extra inspection | Run tool |
 | --- | --- | --- |
@@ -230,6 +242,8 @@ Choose **Profile** in the toolbar. Check the target shown in the header. For a s
 
 - **Run CPU** obtains elapsed, user and system time plus available hardware counters and peak memory footprint from macOS `time -lp`. The separate `sample` recording samples thread stacks at a requested 2 ms interval. Waiting threads contribute samples. Programs that finish before sampling starts still show process metrics. Cycles cover the entire run. The ARM64 Cycles tab remains a static estimate.
 - **Run Heap** for native binaries uses full malloc stack logging, `leaks --atExit` and `malloc_history -allEvents`. It counts malloc allocation and free events, cumulative bytes, peak live bytes and bytes remaining at exit, including runtime allocations. It excludes VM events and cannot see every custom allocator. Retained memory at exit alone does not establish a leak. Logging adds overhead and can consume significant temporary disk space. The temporary memory graph is captured without block contents and removed after processing.
+- **Allocation paths** in Runtime Profiler and Performance Lab ranks heap usage by call path. Expand a row to see the stack and use **Source** where a file and line resolve. **Target only** keeps stacks containing the launched native executable when those frames are available. Paths with the same label can have different callers. The percentage always shows the path’s share of all recorded bytes. Bars scale to the largest visible ranking value across pages.
+- For new native captures choose **Allocated** for cumulative traffic, **Live at exit** for memory still held, **Peak live** for the largest simultaneous total on that path, **Largest block** for a single request, **Blocks** for allocation count or **Freed** for bytes matched to free events. Peaks occur at different times and cannot be summed. A high exit value alone does not prove a leak. Heap bytes exclude VM events and differ from process RSS. See the [agent workflow](docs/agent-cli.md#rank-heap-allocation-paths) for JSON queries.
 - **Flame graph** reads from bottom to top. Width is inclusive thread sample count or cumulative allocated bytes, relative to the current view. Hover for details. Click to zoom, **Parent** to move up one frame, or **Reset** to restore the complete view. Narrow frames under 0.1% become visible when zooming into their parent. Self weight excludes children. Source locations appear when symbols provide them.
 
 **Python** uses a sampling thread to read Python frames and tracemalloc for peak traced memory and live blocks immediately after the script. Sampling depends on the GIL. The wrapper can affect timings, module state and exit behavior. **Node** uses V8 CPU profiles and a sampled heap profile with a 4 KiB interval. V8 heap weights represent sampled bytes. Other runtimes use macOS process tools where supported. Hardened or system interpreters may reject stack sampling or heap logging. Process counters include runtime overhead.
@@ -335,7 +349,7 @@ Editing invalidates the previous compilation and executable. Backward stepping r
 
 **Terminal** opens an interactive login shell in the project root, the active file’s directory, or your home directory. Use the toolbar terminal icon or the Terminal tab in the lower panel. Drag the panel divider to resize it, scroll to see previous output, select text to copy with `⌘C`, paste with `⌘V`, and interrupt shell commands with `⌃C`. Hiding the Terminal keeps its shell session alive. Restart opens a fresh shell in the current project directory.
 
-The app follows system appearance by default and offers a light/dark toggle. At narrow widths, Diagram and Inspector become tabs.
+The app defaults to a black and red theme, with Light and System appearance options. At narrow widths, Diagram and Inspector become tabs.
 
 ## Mini language
 

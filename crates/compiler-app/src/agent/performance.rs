@@ -385,3 +385,74 @@ pub(super) fn compare(args: CompareArgs) -> Result<Value> {
     result["current"] = json!(args.current);
     Ok(result)
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct HeapArgs {
+    run_id: String,
+    #[serde(default)]
+    sort: crate::profile::Rank,
+    #[serde(default)]
+    target_only: bool,
+    #[serde(default)]
+    query: String,
+    limit: Option<usize>,
+    #[serde(default)]
+    offset: usize,
+}
+
+pub(super) fn heap_sites(args: HeapArgs) -> Result<Value> {
+    page(args.limit, args.offset, 0)?;
+    let directory = run_path(&args.run_id)?;
+    let LabResult::Profile(capture) = lab::read_result(&directory)? else {
+        bail!("Expected a saved heap profile");
+    };
+    let report = &capture.report;
+    ensure!(report.mode == Mode::Heap, "Expected a saved heap profile");
+    ensure!(
+        report.ranks().contains(&args.sort),
+        "Sort unavailable for this capture. Available sorts: {}",
+        serde_json::to_string(report.ranks())?
+    );
+    let mut sites = report.sites(args.sort, &args.query);
+    if args.target_only {
+        ensure!(
+            report.ranks().contains(&crate::profile::Rank::Live),
+            "target_only requires a new native heap capture"
+        );
+        sites.retain(|s| s.has_target_frame == Some(true));
+    }
+    let (limit, next) = page(args.limit, args.offset, sites.len())?;
+    let total = report.graph.frames[0].weight;
+    let mut rows = Vec::new();
+    for site in sites.iter().skip(args.offset).take(limit) {
+        let mut row = serde_json::to_value(site)?;
+        row["symbol"] = json!(clip(site.symbol, 240));
+        row["percent_of_recorded_bytes"] =
+            json!((total > 0).then(|| (site.bytes as f64 * 10000. / total as f64).round() / 100.));
+        let mut stack = report
+            .callers(site.id)
+            .take(16)
+            .map(|s| clip(s, 180))
+            .collect::<Vec<_>>();
+        row["stack_truncated"] = json!(report.callers(site.id).nth(16).is_some());
+        stack.reverse();
+        row["stack"] = json!(stack);
+        if let Some((path, line)) = report
+            .callers(site.id)
+            .find_map(|label| lab::location(label, &capture.recipe.directory))
+        {
+            row["location"] = json!({"file":path,"line":line});
+        }
+        rows.push(row);
+    }
+    Ok(
+        json!({"run_id":args.run_id,"basis":report.basis(),"recorded_bytes":total,
+        "native_peak_bytes":report.heap_history.iter().map(|p|p.peak).max(),
+        "native_live_bytes":report.heap_history.last().map(|p|p.live),
+        "matched_bytes":sites.iter().map(|s|s.bytes).sum::<u64>(),
+        "target_only":args.target_only,"sort":args.sort,"available_sorts":report.ranks(),"metrics":report.metrics,
+        "match_count":sites.len(),"sites":rows,"next_offset":next,"note":clip(&report.note,600),
+        "report":directory.join("capture.json")}),
+    )
+}

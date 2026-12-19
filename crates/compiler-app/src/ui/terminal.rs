@@ -147,7 +147,7 @@ impl Workbench {
             }));
 
         if let Some(error) = &self.terminal.error {
-            panel = panel.child(div().p_3().text_color(p.red).child(error.clone()));
+            panel = panel.child(div().p_3().text_color(p.error).child(error.clone()));
         } else if let Some(session) = &self.terminal.session {
             let screen = session.screen();
             let running = session.exited.is_none();
@@ -241,7 +241,7 @@ fn paint_screen(
             fg = fg.opacity(0.6);
         }
         if entry.selected {
-            bg = p.blue.opacity(0.35);
+            bg = p.accent.opacity(0.35);
         }
         let has_cursor = focused
             && cursor_row == entry.row as i32

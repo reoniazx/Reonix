@@ -67,7 +67,62 @@ impl Workbench {
         let section = self.active_section();
         let has_selection = self.selected_code(cx).is_some();
         let cargo_compile = self.cargo_compile_root().is_some();
+        let tasks = self.toolbar_tasks();
+        let cargo_run = self.cargo_root().is_some();
+        let busy = self.running || self.compiling || self.lab.active.is_some();
+        let scoped = self.document_open
+            && self.path.is_some()
+            && self.language != Language::Text
+            && !self.dirty()
+            && !self.analysis.running;
+        let build_label = if self.compiling {
+            "Compiling…".to_owned()
+        } else if let Some(task) = &tasks.build {
+            if compact {
+                "Build".into()
+            } else {
+                task.label.clone()
+            }
+        } else if cargo_compile && !compact {
+            "Cargo Build".into()
+        } else if matches!(self.language, Language::Other(_)) {
+            "Inspect".into()
+        } else {
+            "Compile".into()
+        };
+        let run_label = if section == Section::Lab {
+            "Benchmark".into()
+        } else if let Some(task) = &tasks.run {
+            if compact {
+                "Run".into()
+            } else {
+                task.label.clone()
+            }
+        } else if cargo_run {
+            if compact {
+                "Cargo".into()
+            } else {
+                "Cargo Run".into()
+            }
+        } else if !compact && self.language != Language::Text {
+            format!("Run {}", self.language.name())
+        } else {
+            "Run".into()
+        };
+        let test_label = if compact {
+            "Test".into()
+        } else if let Some(task) = &tasks.test {
+            task.label.clone()
+        } else if matches!(
+            self.language,
+            Language::Rust | Language::Other(crate::dialect::Dialect::Python)
+        ) {
+            format!("{} Test", self.language.name())
+        } else {
+            "Test".into()
+        };
         let can_optimize = self.lab.active.is_none()
+            && tasks.build.is_none()
             && self.document_open
             && !cargo_compile
             && (self.language.compilable()
@@ -185,7 +240,7 @@ impl Workbench {
                                     })
                                     .when(
                                         section == Section::Analysis || self.analysis.running,
-                                        |b| b.text_color(p.blue),
+                                        |b| b.text_color(p.accent),
                                     )
                                     .tooltip("Codebase analysis")
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -206,7 +261,7 @@ impl Workbench {
                                             div()
                                                 .h_full()
                                                 .w(relative(self.analysis.percent as f32 / 100.))
-                                                .bg(p.blue),
+                                                .bg(p.accent),
                                         ),
                                 )
                             }),
@@ -274,22 +329,18 @@ impl Workbench {
                     .small()
                     .primary()
                     .icon(LucideIcon::Hammer)
-                    .label(if self.compiling {
-                        "Compiling…"
-                    } else if matches!(self.language, Language::Other(_)) {
-                        "Inspect"
-                    } else {
-                        "Compile"
-                    })
+                    .label(build_label)
                     .disabled(
-                        self.lab.active.is_some()
-                            || !self.document_open
-                            || self.language == Language::Text,
+                        busy || tasks.build.as_ref().is_some_and(|t| t.missing)
+                            || (tasks.build.is_none()
+                                && (!self.document_open || self.language == Language::Text)),
                     )
-                    .tooltip(if cargo_compile {
-                        "Build saved Cargo project · ⌘B"
+                    .tooltip(if let Some(task) = &tasks.build {
+                        format!("{} · ⌘B", task.description())
+                    } else if cargo_compile {
+                        "Build saved Cargo project · ⌘B".into()
                     } else {
-                        "Compile source or inspect syntax · ⌘B"
+                        "Compile source or inspect syntax · ⌘B".into()
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.start_compile(cx))),
             )
@@ -298,33 +349,26 @@ impl Workbench {
                     .small()
                     .ghost()
                     .icon(IconName::Play)
-                    .label(if section == Section::Lab {
-                        "Benchmark"
-                    } else if self.cargo_root().is_some() {
-                        if compact { "Cargo" } else { "Cargo Run" }
-                    } else {
-                        "Run"
-                    })
+                    .label(run_label)
                     .disabled(if section == Section::Lab {
-                        self.lab.active.is_some()
-                            || self.running
-                            || self.compiling
-                            || self.analysis.running
+                        busy || self.analysis.running
                     } else {
-                        ((!self.document_open || !self.language.compilable())
-                            && self.cargo_root().is_none()
-                            && self.external_target().is_none())
-                            || (matches!(self.language, Language::Other(_)) && self.compiling)
-                            || self.running
-                            || self.lab.active.is_some()
-                            || (self.language == Language::Mini && self.native.is_none())
+                        busy || tasks.run.as_ref().is_some_and(|t| t.missing)
+                            || (tasks.run.is_none()
+                                && !cargo_run
+                                && self.external_target().is_none()
+                                && (!self.document_open
+                                    || !self.language.compilable()
+                                    || (self.language == Language::Mini && self.native.is_none())))
                     })
                     .tooltip(if section == Section::Lab {
-                        "Run the configured benchmark · ⌘R"
-                    } else if self.cargo_root().is_some() {
-                        "Run saved project with cargo run · ⌘R"
+                        "Run the configured benchmark · ⌘R".into()
+                    } else if let Some(task) = &tasks.run {
+                        format!("{} · ⌘R", task.description())
+                    } else if cargo_run {
+                        "Run saved project with cargo run · ⌘R".into()
                     } else {
-                        "Run native executable · ⌘R"
+                        format!("Run {} file · ⌘R", self.language.name())
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.lab.visible {
@@ -341,17 +385,47 @@ impl Workbench {
                         Button::new("test-scope")
                             .small()
                             .ghost()
-                            .label("Test")
+                            .label(test_label)
                             .icon(IconName::ChevronDown)
                             .disabled(
-                                !self.document_open
-                                    || self.running
-                                    || self.compiling
-                                    || self.lab.active.is_some(),
+                                busy || (!scoped && tasks.test.as_ref().is_none_or(|t| t.missing)),
                             )
-                            .tooltip("Select a test and performance workload from the editor")
+                            .tooltip(if let Some(task) = &tasks.test {
+                                task.description()
+                            } else if !scoped {
+                                "Save a supported source file to select a test scope".into()
+                            } else {
+                                "Select a test and performance workload from the editor".into()
+                            })
                             .dropdown_menu(move |menu, _, _| {
                                 use crate::lab::SourceScope;
+                                let menu =
+                                    if let Some(task) = tasks.test.clone() {
+                                        let owner = test_owner.clone();
+                                        menu.item(
+                                            PopupMenuItem::new(format!(
+                                                "Run project tests · {}",
+                                                task.label
+                                            ))
+                                            .disabled(task.missing)
+                                            .on_click(move |_, _, cx| {
+                                                let _ = owner.update(cx, |this, cx| {
+                                                    this.start_task(task.clone(), cx)
+                                                });
+                                            }),
+                                        )
+                                    } else {
+                                        menu
+                                    };
+                                if !scoped {
+                                    return menu;
+                                }
+                                let menu = if tasks.test.is_some() {
+                                    menu.item(PopupMenuItem::separator())
+                                        .item(PopupMenuItem::label("Open in Lab"))
+                                } else {
+                                    menu
+                                };
                                 [
                                     SourceScope::File,
                                     SourceScope::Selection,
@@ -411,7 +485,7 @@ impl Workbench {
                     .disabled(!self.document_open || section != Section::Compiler)
                     .when(
                         self.document_open && section == Section::Compiler && self.inspector,
-                        |b| b.text_color(p.blue),
+                        |b| b.text_color(p.accent),
                     )
                     .tooltip("Toggle inspector · ⌘I")
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_inspector(window, cx))),
@@ -466,20 +540,20 @@ impl Workbench {
                     .cursor_pointer()
                     .border_1()
                     .border_color(if active {
-                        p.blue.alpha(0.32)
+                        p.accent.alpha(0.32)
                     } else {
                         transparent_black()
                     })
                     .bg(if active {
-                        p.blue.alpha(0.14)
+                        p.accent.alpha(0.14)
                     } else {
                         transparent_black()
                     })
-                    .text_color(if active { p.blue } else { p.muted })
+                    .text_color(if active { p.accent } else { p.muted })
                     .hover(move |style| {
                         style
-                            .bg(p.blue.alpha(if active { 0.16 } else { 0.08 }))
-                            .text_color(if active { p.blue } else { p.text })
+                            .bg(p.accent.alpha(if active { 0.16 } else { 0.08 }))
+                            .text_color(if active { p.accent } else { p.text })
                     })
                     .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -505,7 +579,7 @@ impl Workbench {
                     .ghost()
                     .icon(IconName::PanelLeft)
                     .tooltip("Toggle project explorer · ⌘⇧E")
-                    .when(self.explorer_visible, |b| b.text_color(p.blue))
+                    .when(self.explorer_visible, |b| b.text_color(p.accent))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_explorer(window, cx))),
             )
             .child(
@@ -514,7 +588,7 @@ impl Workbench {
                     .ghost()
                     .icon(IconName::PanelBottom)
                     .tooltip("Toggle output panel · ⌘J")
-                    .when(output_active, |b| b.text_color(p.blue))
+                    .when(output_active, |b| b.text_color(p.accent))
                     .on_click(cx.listener(|this, _, _, cx| this.show_output_drawer(cx))),
             )
             .child(
@@ -523,7 +597,7 @@ impl Workbench {
                     .ghost()
                     .icon(LucideIcon::Terminal)
                     .tooltip("Toggle Terminal · ⌃`")
-                    .when(terminal_active, |b| b.text_color(p.blue))
+                    .when(terminal_active, |b| b.text_color(p.accent))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))),
             )
             .child(
@@ -532,7 +606,7 @@ impl Workbench {
                     .ghost()
                     .icon(IconName::Settings)
                     .tooltip("Settings · ⌘,")
-                    .when(self.settings_open, |b| b.text_color(p.blue))
+                    .when(self.settings_open, |b| b.text_color(p.accent))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx))),
             )
             .into_any_element()
@@ -582,14 +656,14 @@ impl Workbench {
                                     .label(tab.name)
                                     .tooltip(tooltip)
                                     .when(active, |button| {
-                                        button.text_color(p.blue).font_weight(FontWeight::MEDIUM)
+                                        button.text_color(p.accent).font_weight(FontWeight::MEDIUM)
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.select_tab(id, window, cx)
                                     })),
                             )
                             .when(tab.dirty, |el| {
-                                el.child(div().size(px(6.)).rounded_full().bg(p.amber))
+                                el.child(div().size(px(6.)).rounded_full().bg(p.warning))
                             })
                             .child(
                                 Button::new(("close-document-tab", id))
@@ -686,14 +760,14 @@ impl Workbench {
                         || self.running
                         || self.analysis.running
                     {
-                        p.amber
+                        p.warning
                     } else if self.native.is_some()
                         || self
                             .rust_report
                             .as_ref()
                             .is_some_and(|report| report.cargo_success == Some(true))
                     {
-                        p.green
+                        p.success
                     } else {
                         p.muted
                     },

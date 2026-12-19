@@ -36,42 +36,27 @@ pub struct Palette {
     pub line: Hsla,
     pub text: Hsla,
     pub muted: Hsla,
-    pub blue: Hsla,
-    pub green: Hsla,
-    pub amber: Hsla,
-    pub red: Hsla,
-    pub purple: Hsla,
+    pub accent: Hsla,
+    pub success: Hsla,
+    pub warning: Hsla,
+    pub error: Hsla,
+    pub secondary: Hsla,
 }
 impl Palette {
     fn new(cx: &App, settings: &AppSettings) -> Self {
-        let mut palette = if cx.theme().is_dark() {
-            Self {
-                background: rgb(0x151a21).into(),
-                panel: rgb(0x1b222c).into(),
-                canvas: rgb(0x10151c).into(),
-                line: rgb(0x343f4e).into(),
-                text: rgb(0xe3e9f2).into(),
-                muted: rgb(0xa0aebe).into(),
-                blue: rgb(0x86b2ff).into(),
-                green: rgb(0x83d7ba).into(),
-                amber: rgb(0xedc583).into(),
-                red: rgb(0xff939b).into(),
-                purple: rgb(0xc8adf1).into(),
-            }
-        } else {
-            Self {
-                background: rgb(0xf2f4f7).into(),
-                panel: rgb(0xffffff).into(),
-                canvas: rgb(0xf8fafc).into(),
-                line: rgb(0xd8dee8).into(),
-                text: rgb(0x202d3f).into(),
-                muted: rgb(0x5c6b7f).into(),
-                blue: rgb(0x275fb4).into(),
-                green: rgb(0x146a50).into(),
-                amber: rgb(0x8e5a12).into(),
-                red: rgb(0xb62c43).into(),
-                purple: rgb(0x7144a3).into(),
-            }
+        let colors = crate::theme::Colors::new(cx.theme().is_dark());
+        let mut palette = Self {
+            background: rgb(colors.background).into(),
+            panel: rgb(colors.panel).into(),
+            canvas: rgb(colors.canvas).into(),
+            line: rgb(colors.line).into(),
+            text: rgb(colors.text).into(),
+            muted: rgb(colors.muted).into(),
+            accent: rgb(colors.accent).into(),
+            success: rgb(colors.success).into(),
+            warning: rgb(colors.warning).into(),
+            error: rgb(colors.error).into(),
+            secondary: rgb(colors.secondary).into(),
         };
         let alpha = settings.surface_alpha();
         if alpha < 1. {
@@ -83,13 +68,13 @@ impl Palette {
     }
     fn phase(self, phase: Phase) -> Hsla {
         match phase {
-            Phase::Lexing => self.blue,
-            Phase::Parsing => self.purple,
-            Phase::Semantic => self.green,
-            Phase::Ir => self.blue,
-            Phase::Optimization => self.amber,
-            Phase::Codegen => self.green,
-            Phase::Native => self.blue,
+            Phase::Lexing => self.accent,
+            Phase::Parsing => self.secondary,
+            Phase::Semantic => self.success,
+            Phase::Ir => self.accent,
+            Phase::Optimization => self.warning,
+            Phase::Codegen => self.success,
+            Phase::Native => self.accent,
         }
     }
 }
@@ -138,12 +123,12 @@ impl Workbench {
                     .text_size(px(12.))
                     .cursor_pointer()
                     .bg(if active {
-                        p.phase(phase).alpha(0.10)
+                        p.accent.alpha(0.10)
                     } else {
                         p.panel
                     })
                     .text_color(if active {
-                        p.phase(phase)
+                        p.accent
                     } else if available {
                         p.text
                     } else {
@@ -151,15 +136,15 @@ impl Workbench {
                     })
                     .border_1()
                     .border_color(if active {
-                        p.phase(phase).alpha(0.45)
+                        p.accent.alpha(0.45)
                     } else {
                         p.panel
                     })
-                    .hover(move |style| style.bg(p.phase(phase).alpha(0.08)))
+                    .hover(move |style| style.bg(p.accent.alpha(0.08)))
                     .child(
                         mono(format!("{}", index + 1))
                             .text_size(px(10.))
-                            .text_color(if active { p.phase(phase) } else { p.muted }),
+                            .text_color(if active { p.accent } else { p.muted }),
                     )
                     .child(phase.short())
                     .when(active, |el| el.font_weight(FontWeight::SEMIBOLD))
@@ -201,7 +186,7 @@ impl Workbench {
                     .child(Icon::new(IconName::File).size_4().text_color(p.muted))
                     .child(mono(file).text_size(px(12.)).min_w_0().truncate())
                     .when(self.dirty(), |el| {
-                        el.child(div().size(px(5.)).rounded_full().bg(p.amber))
+                        el.child(div().size(px(5.)).rounded_full().bg(p.warning))
                     })
                     .child(
                         div()
@@ -246,7 +231,7 @@ impl Workbench {
                                     .xsmall()
                                     .ghost()
                                     .label("Wrap")
-                                    .when(self.word_wrap, |b| b.text_color(p.blue))
+                                    .when(self.word_wrap, |b| b.text_color(p.accent))
                                     .tooltip("Toggle word wrap")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_word_wrap(window, cx)
@@ -395,14 +380,14 @@ impl Workbench {
                                 .gap_1()
                                 .text_size(px(12.))
                                 .bg(if !notice && selected {
-                                    p.blue.alpha(0.12)
+                                    p.accent.alpha(0.12)
                                 } else {
                                     p.panel
                                 })
                                 .text_color(if notice { p.muted } else { p.text })
                                 .when(!notice, |el| {
                                     el.cursor_pointer()
-                                        .hover(move |style| style.bg(p.blue.alpha(0.08)))
+                                        .hover(move |style| style.bg(p.accent.alpha(0.08)))
                                 })
                                 .child(div().w(px(14.)).flex_none().when(!notice, |el| {
                                     el.when(matches!(row.kind, RowKind::Directory { .. }), |el| {
@@ -427,7 +412,7 @@ impl Workbench {
                                             _ => IconName::File,
                                         })
                                         .size(px(14.))
-                                        .text_color(if active { p.blue } else { p.muted }),
+                                        .text_color(if active { p.accent } else { p.muted }),
                                     )
                                 })
                                 .child(div().min_w_0().flex_1().truncate().child(match &row.kind {
@@ -436,12 +421,12 @@ impl Workbench {
                                 }))
                                 .when(unsaved, |el| {
                                     el.child(
-                                        div().size(px(5.)).flex_none().rounded_full().bg(p.amber),
+                                        div().size(px(5.)).flex_none().rounded_full().bg(p.warning),
                                     )
                                 })
                                 .when(!unsaved && active, |el| {
                                     el.child(
-                                        div().size(px(5.)).flex_none().rounded_full().bg(p.blue),
+                                        div().size(px(5.)).flex_none().rounded_full().bg(p.accent),
                                     )
                                 })
                                 .when(!notice, |el| {
@@ -594,7 +579,7 @@ impl Workbench {
                     .xsmall()
                     .ghost()
                     .label(label)
-                    .when(active, |b| b.text_color(p.blue).bg(p.panel))
+                    .when(active, |b| b.text_color(p.accent).bg(p.panel))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if this.phase == Phase::Codegen {
                             this.cycles_view = false;
@@ -635,7 +620,7 @@ impl Workbench {
                         .xsmall()
                         .ghost()
                         .label(label)
-                        .when(self.rust_artifact == 1, |b| b.text_color(p.blue))
+                        .when(self.rust_artifact == 1, |b| b.text_color(p.accent))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.show_rust_artifact(1, window, cx)
                         })),
@@ -713,7 +698,11 @@ impl Workbench {
             .overflow_y_scroll()
             .children(diagnostics.iter().enumerate().map(|(index, diagnostic)| {
                 let span = diagnostic.span;
-                let color = if diagnostic.warning { p.amber } else { p.red };
+                let color = if diagnostic.warning {
+                    p.warning
+                } else {
+                    p.error
+                };
                 let location = span
                     .map(|span| {
                         let (line, column) = line_column(&self.source, span.start);
@@ -776,7 +765,7 @@ impl Workbench {
                         .xsmall()
                         .ghost()
                         .label(label)
-                        .when(active, |b| b.text_color(p.blue).bg(p.panel))
+                        .when(active, |b| b.text_color(p.accent).bg(p.panel))
                         .disabled(self.running || self.compiling)
                         .on_click(cx.listener(move |this, _, _, cx| this.inspect_file(i != 0, cx))),
                 );
@@ -890,7 +879,7 @@ impl Workbench {
                         .ghost()
                         .label(main)
                         .when(!cycles && self.mode == DetailMode::Main, |b| {
-                            b.text_color(p.blue).bg(p.panel)
+                            b.text_color(p.accent).bg(p.panel)
                         })
                         .on_click(cx.listener(|this, _, _, cx| {
                             if this.phase == Phase::Codegen {
@@ -905,7 +894,7 @@ impl Workbench {
                         .ghost()
                         .label(alternate)
                         .when(!cycles && self.mode == DetailMode::Alternate, |b| {
-                            b.text_color(p.blue).bg(p.panel)
+                            b.text_color(p.accent).bg(p.panel)
                         })
                         .on_click(cx.listener(|this, _, _, cx| {
                             if this.phase == Phase::Codegen {
@@ -1246,7 +1235,7 @@ impl Workbench {
         let selected =
             self.selected == Some(id) || node.rows.iter().any(|row| Some(row.id) == self.selected);
         let accent = if node.item.changed {
-            p.amber
+            p.warning
         } else {
             p.phase(self.phase)
         };
@@ -1371,7 +1360,7 @@ impl Workbench {
                         .child(
                             mono(row.label.clone())
                                 .text_size(px(11. * zoom))
-                                .text_color(if row.changed { p.amber } else { p.text })
+                                .text_color(if row.changed { p.warning } else { p.text })
                                 .truncate(),
                         ),
                 );
@@ -1453,7 +1442,7 @@ impl Workbench {
                                     .border_b_1()
                                     .border_color(p.line.alpha(0.4))
                                     .bg(if this.selected == Some(id) {
-                                        p.blue.alpha(0.10)
+                                        p.accent.alpha(0.10)
                                     } else {
                                         p.canvas
                                     })
@@ -1533,7 +1522,7 @@ impl Workbench {
                                             mono(item.label.clone())
                                                 .text_size(px(11.))
                                                 .text_color(if item.changed {
-                                                    p.amber
+                                                    p.warning
                                                 } else {
                                                     p.text
                                                 })
@@ -1870,9 +1859,9 @@ impl Workbench {
         for (index, (tab, label)) in primary_tabs.into_iter().enumerate() {
             let active = self.bottom == tab;
             let tint = if tab == BottomTab::Diagnostics && diagnostic_count > 0 {
-                if has_errors { p.red } else { p.amber }
+                if has_errors { p.error } else { p.warning }
             } else {
-                p.blue
+                p.accent
             };
             tabs = tabs.child(
                 Button::new(("bottom-tab", index))
@@ -1901,7 +1890,7 @@ impl Workbench {
                 .icon(gpui_kit::assets::IconName::Terminal)
                 .label("Terminal")
                 .when(self.bottom == BottomTab::Terminal, |b| {
-                    b.text_color(p.blue).bg(p.panel)
+                    b.text_color(p.accent).bg(p.panel)
                 })
                 .on_click(cx.listener(|this, _, window, cx| this.show_terminal(window, cx))),
         );
@@ -2010,16 +1999,20 @@ impl Workbench {
                                             gpui_kit::component::input::RangeDecoration::new(
                                                 span.range(),
                                             )
-                                            .with_color(p.red),
+                                            .with_color(p.error),
                                         ],
                                         cx,
                                     );
                                 }))
-                                .child(Icon::new(IconName::CircleAlert).size_4().text_color(p.red))
+                                .child(
+                                    Icon::new(IconName::CircleAlert)
+                                        .size_4()
+                                        .text_color(p.error),
+                                )
                                 .child(
                                     mono(format!("{line}:{column}"))
                                         .text_size(px(11.))
-                                        .text_color(p.red),
+                                        .text_color(p.error),
                                 )
                                 .child(div().text_size(px(12.)).child(d.message))
                         }))
@@ -2078,7 +2071,7 @@ impl Workbench {
                                         .child(
                                             mono(line.text.clone()).text_size(px(11.)).text_color(
                                                 if line.stream == crate::native::Stream::Stderr {
-                                                    p.red
+                                                    p.error
                                                 } else {
                                                     p.text
                                                 },
@@ -2142,14 +2135,14 @@ impl Workbench {
                                 .items_center()
                                 .gap_3()
                                 .bg(if selected {
-                                    p.blue.alpha(0.10)
+                                    p.accent.alpha(0.10)
                                 } else {
                                     p.canvas
                                 })
                                 .border_b_1()
                                 .border_color(p.line.alpha(0.35))
                                 .cursor_pointer()
-                                .hover(move |s| s.bg(p.blue.alpha(0.06)))
+                                .hover(move |s| s.bg(p.accent.alpha(0.06)))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.playing = false;
                                     this.seek(index + 1, window, cx);
@@ -2219,7 +2212,7 @@ impl Workbench {
                             .items_center()
                             .child(mono(lines[index].clone()).text_size(px(11.)).text_color(
                                 if lines[index].starts_with("stderr:") {
-                                    p.red
+                                    p.error
                                 } else {
                                     p.text
                                 },
@@ -2277,7 +2270,7 @@ impl Workbench {
                                 .xsmall()
                                 .ghost()
                                 .label("Diagram")
-                                .when(!self.narrow_inspector, |b| b.text_color(p.blue))
+                                .when(!self.narrow_inspector, |b| b.text_color(p.accent))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.narrow_inspector = false;
                                     cx.notify();
@@ -2288,7 +2281,7 @@ impl Workbench {
                                 .xsmall()
                                 .ghost()
                                 .label("Inspector")
-                                .when(self.narrow_inspector, |b| b.text_color(p.blue))
+                                .when(self.narrow_inspector, |b| b.text_color(p.accent))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.narrow_inspector = true;
                                     cx.notify();

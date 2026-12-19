@@ -17,7 +17,7 @@ const DEFAULT_LIMIT: usize = 8;
 const MAX_LIMIT: usize = 50;
 const STACK_SIZE: usize = 32 * 1024 * 1024;
 
-pub(crate) const INSTRUCTIONS: &str = "Analyze saved code locally; use static findings as review candidates. For optimization, capture a benchmark or profile, inspect the relevant source, edit it in your workspace, then repeat the same workload and compare run IDs. Results are paginated and raw experiments are shared with Performance Lab. run_lab executes trusted local workload commands.";
+pub(crate) const INSTRUCTIONS: &str = "Analyze saved code locally; use static findings as review candidates. For optimization, capture a benchmark or profile, inspect the relevant source, edit it in your workspace, then repeat the same workload and compare run IDs. Results are paginated and raw experiments are shared with Performance Lab. Use heap_sites after run_lab with action heap for allocation paths. run_lab executes trusted local workload commands.";
 
 /// Configuration can be pasted into clients that accept mcpServers JSON.
 pub(crate) fn mcp_config() -> Result<String> {
@@ -99,6 +99,18 @@ fn tools() -> Vec<Value> {
             true,
         ),
         tool(
+            "heap_sites",
+            "Rank exclusive allocation paths in a saved heap run. Inspect basis and available_sorts first. Native live is at exit, peak is per path, largest is one block. Python shows live blocks and V8 shows sampled bytes.",
+            json!({
+                "run_id":{"type":"string"},
+                "target_only":{"type":"boolean","default":false,"description":"Native captures only. Require a frame from the launched executable."},
+                "sort":{"type":"string","enum":["bytes","live","peak","largest","blocks","freed"],"default":"bytes"},
+                "query":{"type":"string","description":"Case-insensitive substring in any frame of the allocation path."}
+            }),
+            &["run_id"],
+            true,
+        ),
+        tool(
             "read_lab_artifact",
             "Search a text artifact saved inside a Lab run, such as compiler remarks, MIR, LLVM IR, assembly or logs. Returns a page of matching lines with their line numbers.",
             json!({
@@ -140,6 +152,7 @@ fn call(
         "run_lab" => performance::run(arguments(args)?, cancel),
         "list_lab_runs" => performance::list(arguments(args)?),
         "read_lab_run" => performance::read(arguments(args)?),
+        "heap_sites" => performance::heap_sites(arguments(args)?),
         "read_lab_artifact" => performance::artifact(arguments(args)?, cancel),
         "compare_lab_runs" => performance::compare(arguments(args)?),
         _ => bail!("Unknown tool '{name}'"),

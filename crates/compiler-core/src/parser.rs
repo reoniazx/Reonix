@@ -219,7 +219,7 @@ impl Parser<'_> {
             format!("Attach {label} to the syntax tree"),
             Some(span),
             Some(item.id),
-            vec![Change::Put(item)],
+            vec![Change::put(item)],
         )?;
         Ok(id)
     }

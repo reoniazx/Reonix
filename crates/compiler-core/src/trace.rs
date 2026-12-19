@@ -152,8 +152,15 @@ pub struct VisualItem {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
-    Put(VisualItem),
+    Put(Arc<VisualItem>),
     Remove(ArtifactId),
+}
+
+impl Change {
+    /// Share the immutable payload with checkpoints and replayed states.
+    pub fn put(item: VisualItem) -> Self {
+        Self::Put(Arc::new(item))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,7 +183,7 @@ impl VisualState {
         for change in &event.changes {
             match change {
                 Change::Put(item) => {
-                    self.items.insert(item.id, Arc::new(item.clone()));
+                    self.items.insert(item.id, Arc::clone(item));
                 }
                 Change::Remove(id) => {
                     self.items.remove(id);

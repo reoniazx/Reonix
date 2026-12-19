@@ -184,7 +184,7 @@ impl Workbench {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(Icon::new(IconName::Cpu).size_4().text_color(p.blue))
+                            .child(Icon::new(IconName::Cpu).size_4().text_color(p.accent))
                             .child(
                                 div()
                                     .text_size(px(14.))
@@ -213,7 +213,7 @@ impl Workbench {
                     .items_center()
                     .justify_center()
                     .gap_2()
-                    .child(div().size(px(7.)).rounded_full().bg(p.blue))
+                    .child(div().size(px(7.)).rounded_full().bg(p.accent))
                     .child("Analyzing syntax and control flow…"),
             );
             return deferred(anchored().position(origin).snap_to_window().child(popup))
@@ -263,7 +263,7 @@ impl Workbench {
                             .ghost()
                             .label(label)
                             .disabled(!enabled)
-                            .when(current == view, |b| b.text_color(p.blue))
+                            .when(current == view, |b| b.text_color(p.accent))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.selection_inspection.view = view;
                                 cx.notify();
@@ -317,8 +317,8 @@ impl Workbench {
                 range.filter_map(|i| report.scopes.get(i).map(|scope| {
                     div().id(("selection-scope", i)).test_support().h(px(60.)).px_3().flex().flex_col().justify_center().gap_1()
                         .border_b_1().border_color(p.line)
-                        .child(div().flex().items_center().child(mono(scope.name.clone()).flex_1().min_w_0().truncate().text_color(p.blue))
-                            .child(mono(scope.complexity()).text_color(if scope.needs_review() { p.amber } else { p.green })))
+                        .child(div().flex().items_center().child(mono(scope.name.clone()).flex_1().min_w_0().truncate().text_color(p.accent))
+                            .child(mono(scope.complexity()).text_color(if scope.needs_review() { p.warning } else { p.success })))
                         .child(hint(format!("L{}–{} · {} bindings · {} loops · {} calls · {} operations", scope.start, scope.end, scope.bindings, scope.loops, scope.calls, scope.operations), p).truncate())
                 })).collect()
             })).size_full();
@@ -346,7 +346,7 @@ impl Workbench {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(div().text_color(p.amber).child(error.to_owned()))
+                .child(div().text_color(p.warning).child(error.to_owned()))
                 .child(mono(report.excerpt.clone()).text_color(p.muted))
                 .into_any_element()
         };
@@ -367,9 +367,9 @@ impl Workbench {
         let complexity = scope.complexity();
         let flags = scope.findings.iter().filter(|f| f.attention).count();
         let complexity_color = if scope.needs_review() {
-            p.amber
+            p.warning
         } else {
-            p.green
+            p.success
         };
         let binding_label = if self.language == Language::Rust {
             format!("{} ({} mut)", scope.bindings, scope.mutable)
@@ -420,7 +420,7 @@ impl Workbench {
                                     .xsmall()
                                     .ghost()
                                     .label("Full function →")
-                                    .text_color(p.blue)
+                                    .text_color(p.accent)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.selection_inspection.view = SelectionView::Function;
                                         cx.notify();
@@ -434,7 +434,7 @@ impl Workbench {
                     .flex()
                     .gap_2()
                     .child(metric("Est. Loop Big O", complexity, complexity_color, p))
-                    .child(metric("Bindings", binding_label, p.blue, p))
+                    .child(metric("Bindings", binding_label, p.accent, p))
                     .child(metric("Calls", scope.calls.to_string(), p.text, p)),
             )
             .child(
@@ -461,7 +461,7 @@ impl Workbench {
                     .child(div().flex_1())
                     .child(
                         hint(format!("{} review flags", flags), p).text_color(if flags > 0 {
-                            p.amber
+                            p.warning
                         } else {
                             p.muted
                         }),
@@ -472,7 +472,7 @@ impl Workbench {
             header = header.child(
                 div()
                     .id("selection-notice")
-                    .text_color(p.amber)
+                    .text_color(p.warning)
                     .text_size(px(11.))
                     .truncate()
                     .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
@@ -543,7 +543,11 @@ impl Workbench {
                                     .child(
                                         div()
                                             .text_size(px(12.))
-                                            .text_color(if f.attention { p.amber } else { p.blue })
+                                            .text_color(if f.attention {
+                                                p.warning
+                                            } else {
+                                                p.accent
+                                            })
                                             .truncate()
                                             .child(format!("L{}   {}", f.line, f.label)),
                                     )
@@ -648,11 +652,11 @@ impl Workbench {
                     .map(|(index, (row, (instruction, cycles)))| {
                         let fraction = row.cycles as f32 / peak as f32;
                         let color = if fraction >= 0.75 {
-                            p.red
+                            p.error
                         } else if fraction >= 0.4 {
-                            p.amber
+                            p.warning
                         } else {
-                            p.blue
+                            p.accent
                         };
                         let full = format!(
                             "{}\n{} · {} weighted cycles\nL{} total · {}",
@@ -725,7 +729,7 @@ impl Workbench {
                     .p_3()
                     .flex()
                     .gap_2()
-                    .child(metric("Est. serial cycles", total.to_string(), p.blue, p))
+                    .child(metric("Est. serial cycles", total.to_string(), p.accent, p))
                     .child(metric("Instructions", count.to_string(), p.text, p))
                     .child(metric("Source lines", rows.len().to_string(), p.text, p)),
             )

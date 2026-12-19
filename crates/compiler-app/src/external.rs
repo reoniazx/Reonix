@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-fn tool(name: &str) -> Result<PathBuf> {
+pub(crate) fn tool(name: &str) -> Result<PathBuf> {
     let mut paths =
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>();
     paths.extend(
@@ -29,7 +29,7 @@ fn tool(name: &str) -> Result<PathBuf> {
             home.join(".dotnet"),
             home.join(".local/bin"),
         ]);
-        if name == "node"
+        if matches!(name, "node" | "npm" | "pnpm" | "yarn")
             && let Ok(entries) = std::fs::read_dir(home.join(".nvm/versions/node"))
         {
             let mut versions: Vec<_> = entries.flatten().map(|e| e.path().join("bin")).collect();

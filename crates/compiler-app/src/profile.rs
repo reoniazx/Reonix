@@ -1,9 +1,12 @@
 //! One explicit launch per capture. Keep build, timing and heap logging separate.
+mod allocations;
 mod managed;
 use crate::{
     native::{self, Captured, Stream},
     rust,
 };
+use allocations::Lifetime;
+pub use allocations::{AllocationView, Rank};
 use anyhow::{Context, Result, bail, ensure};
 use compiler_core::trace::Cancellation;
 use std::{
@@ -27,6 +30,7 @@ pub struct View {
     pub active: Option<Mode>,
     pub result: Option<Result<Report, String>>,
     pub focus: usize,
+    pub allocations: AllocationView,
     pub previous: Vec<(String, String)>,
 }
 
@@ -61,6 +65,8 @@ pub struct Frame {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Graph {
     pub frames: Vec<Frame>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    lifetimes: HashMap<usize, Lifetime>,
     #[serde(skip)]
     index: HashMap<(usize, String), usize>,
 }
@@ -72,6 +78,7 @@ impl Graph {
                 name: "All stacks".into(),
                 ..Default::default()
             }],
+            lifetimes: HashMap::new(),
             index: HashMap::new(),
         }
     }
@@ -464,7 +471,8 @@ pub(crate) fn capture_command(
             let mut command = Command::new("/usr/bin/leaks");
             configure(&mut command);
             command
-                .env("MallocStackLogging", "full")
+                // Setting both variables can compact adjacent malloc/free pairs on macOS.
+                .env_remove("MallocStackLogging")
                 .env("MallocStackLoggingNoCompact", "1")
                 .args(["--noContent", "--fullStackHistory"])
                 .arg(format!("--outputGraph={}", file.display()))
@@ -485,7 +493,10 @@ pub(crate) fn capture_command(
                 file.exists(),
                 "macOS could not record heap history. See Output for details."
             );
-            let mut heap = Heap::default();
+            let mut heap = Heap {
+                module: format!("({runtime}) "),
+                ..Default::default()
+            };
             stream_lines(
                 Command::new("/usr/bin/malloc_history")
                     .arg(file)
@@ -543,8 +554,10 @@ fn sample_child(
 
 #[derive(Default)]
 struct Heap {
-    live: HashMap<String, u64>,
-    sites: HashMap<String, (u64, u64)>,
+    live: HashMap<String, (u64, usize)>,
+    sites: HashMap<String, usize>,
+    module: String,
+    graph: Graph,
     current: u64,
     peak: u64,
     allocations: u64,
@@ -555,7 +568,61 @@ struct Heap {
     bucket_span: u64,
 }
 
+impl Default for Graph {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Heap {
+    fn release(&mut self, (size, id): (u64, usize)) {
+        self.current -= size;
+        let site = self.graph.lifetimes.get_mut(&id).unwrap();
+        site.live_bytes -= size;
+        site.live_blocks -= 1;
+    }
+
+    // Intern raw traces once. Different addresses can resolve to the same symbol path.
+    fn site(&mut self, stack: &str) -> usize {
+        if let Some(&id) = self.sites.get(stack) {
+            return id;
+        }
+        let mut parent = 0;
+        let mut caller = None;
+        let mut crate_caller = None;
+        // Rust links allocator and standard-library helpers into the executable.
+        // Prefer the deepest matching crate symbol when the binary name identifies it.
+        let crate_prefix = format!(
+            "{}::",
+            self.module
+                .trim()
+                .trim_matches(['(', ')'])
+                .replace('-', "_")
+        );
+        for frame in stack.split(" | ").take(256) {
+            let raw = frame.split_once(") ").map_or(frame, |(_, s)| s);
+            let name = if raw.is_empty() {
+                "Unknown".into()
+            } else {
+                symbol(raw)
+            };
+            parent = self.graph.add(parent, name, 0, 0);
+            if !self.module.is_empty() && frame.contains(&self.module) {
+                caller = Some(parent);
+                if self.graph.frames[parent]
+                    .name
+                    .trim_start_matches('<')
+                    .starts_with(&crate_prefix)
+                {
+                    crate_caller = Some(parent);
+                }
+            }
+        }
+        self.graph.lifetimes.entry(parent).or_default().caller = crate_caller.or(caller);
+        self.sites.insert(stack.to_owned(), parent);
+        parent
+    }
+
     fn event(&mut self, line: &str) {
         if let Some(rest) = line.strip_prefix("ALLOC ") {
             let Some((address, rest)) = rest.trim().split_once('-') else {
@@ -573,30 +640,31 @@ impl Heap {
                 self.missing += 1;
                 return;
             };
-            if let Some(old) = self.live.insert(address.to_owned(), size) {
-                self.current -= old;
+            let id = self.site(stack.trim());
+            if let Some(old) = self.live.insert(address.trim().to_owned(), (size, id)) {
+                self.release(old);
                 self.missing += 1;
             }
             self.allocations += 1;
             self.total += size;
             self.current += size;
             self.peak = self.peak.max(self.current);
-            let stack = stack.trim();
-            let site = if let Some(site) = self.sites.get_mut(stack) {
-                site
-            } else {
-                self.sites.entry(stack.to_owned()).or_default()
-            };
-            site.0 += size;
-            site.1 += 1;
+            let site = self.graph.lifetimes.get_mut(&id).unwrap();
+            site.live_bytes += size;
+            site.live_blocks += 1;
+            site.peak_bytes = site.peak_bytes.max(site.live_bytes);
+            site.largest_bytes = site.largest_bytes.max(size);
+            self.graph.frames[id].weight += size;
+            self.graph.frames[id].calls += 1;
             self.record_event();
         } else if let Some(rest) = line.strip_prefix("FREE ") {
             self.frees += 1;
-            if let Some(size) = rest
+            if let Some((size, id)) = rest
                 .split_once(':')
                 .and_then(|(a, _)| self.live.remove(a.trim()))
             {
-                self.current -= size;
+                self.release((size, id));
+                self.graph.lifetimes.get_mut(&id).unwrap().freed_bytes += size;
             } else {
                 self.missing += 1;
             }
@@ -650,19 +718,15 @@ impl Heap {
             report.metrics.push((label.into(), value));
         }
         report.heap_history = self.history;
-        let g = &mut report.graph;
-        g.frames[0].weight = self.total;
-        g.frames[0].calls = self.allocations;
-        let mut sites: Vec<_> = self.sites.into_iter().collect();
-        sites.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-        for (stack, (size, calls)) in sites {
-            let mut parent = 0;
-            for f in stack.split(" | ").take(256) {
-                let raw = f.split_once(") ").map_or(f, |(_, s)| s);
-                parent = g.add(parent, symbol(raw), size, calls);
-            }
+        let mut graph = self.graph;
+        // Parents precede children. Convert exclusive counters to flame widths once.
+        for id in (1..graph.frames.len()).rev() {
+            let parent = graph.frames[id].parent;
+            graph.frames[parent].weight += graph.frames[id].weight;
+            graph.frames[parent].calls += graph.frames[id].calls;
         }
-        g.index.clear();
+        graph.index = HashMap::new();
+        report.graph = graph;
         report.note="Width shows cumulative allocated bytes, including freed blocks and runtime allocations. Live bytes at exit are not necessarily leaks.".into();
         if self.missing > 0 {
             report.note = format!(
@@ -776,6 +840,62 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod allocation_tests {
+    use super::*;
+
+    #[test]
+    fn path_lifetimes_survive_roundtrip_and_do_not_count_ancestors_twice() -> Result<()> {
+        let mut heap = Heap {
+            module: "(demo) ".into(),
+            ..Default::default()
+        };
+        for event in [
+            "ALLOC 0x1-0x4 [size=4]: main | 0x12 (demo) demo::build | 0x15 (demo) alloc::helper | malloc",
+            "ALLOC 0x2-0x7 [size=6]: main | 0x13 (demo) demo::build | 0x15 (demo) alloc::helper | malloc",
+            "FREE 0x1: elsewhere",
+            "ALLOC 0x1-0x8 [size=8]: main",
+            "ALLOC 0x2-0x3 [size=2]: main | cache",
+            "FREE 0xff: unmatched",
+        ] {
+            heap.event(event);
+        }
+        let mut report = Report {
+            mode: Mode::Heap,
+            target: String::new(),
+            metrics: vec![],
+            graph: Graph::new(),
+            note: String::new(),
+            heap_history: vec![],
+        };
+        heap.finish(&mut report)?;
+        let report: Report = serde_json::from_slice(&serde_json::to_vec(&report)?)?;
+        assert!(report.note.contains("partial"));
+        let sites = report.sites(Rank::Bytes, "");
+        assert_eq!(sites.iter().map(|s| s.bytes).sum::<u64>(), 20);
+        assert_eq!(sites.iter().map(|s| s.live_bytes.unwrap()).sum::<u64>(), 10);
+        let top = &sites[0];
+        assert_eq!(top.symbol, "demo::build");
+        assert_eq!(
+            (top.blocks, top.peak_bytes, top.largest_bytes),
+            (Some(2), Some(10), Some(6))
+        );
+        assert_eq!(
+            (top.live_bytes, top.live_blocks, top.freed_bytes),
+            (Some(0), Some(0), Some(4))
+        );
+        assert_eq!(report.sites(Rank::Live, "")[0].symbol, "main");
+        assert_eq!(report.sites(Rank::Peak, "BUILD").len(), 1);
+        assert_eq!(report.sites(Rank::Blocks, "main").len(), 3);
+        let mut saved = serde_json::to_value(&report)?;
+        saved["graph"].as_object_mut().unwrap().remove("lifetimes");
+        let old: Report = serde_json::from_value(saved)?;
+        assert!(!old.ranks().contains(&Rank::Peak));
+        assert_eq!(old.sites(Rank::Bytes, "")[0].live_bytes, None);
         Ok(())
     }
 }

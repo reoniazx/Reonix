@@ -284,7 +284,7 @@ impl Lowerer<'_> {
             format!("Create bb{} for {name}", id.0),
             Some(span),
             Some(item.id),
-            vec![Change::Put(item)],
+            vec![Change::put(item)],
         )?;
         Ok(id)
     }
@@ -299,7 +299,7 @@ impl Lowerer<'_> {
             description,
             Some(block.span),
             Some(item.id),
-            vec![Change::Put(item)],
+            vec![Change::put(item)],
         )
     }
     fn emit(&mut self, op: Op, ty: Type, span: Span) -> Result<Option<ValueId>, Diagnostic> {
@@ -326,7 +326,7 @@ impl Lowerer<'_> {
             item.label.clone(),
             Some(span),
             Some(item.id),
-            vec![Change::Put(item)],
+            vec![Change::put(item)],
         )?;
         Ok(result)
     }
@@ -512,12 +512,12 @@ pub(crate) fn optimize(
 ) -> Result<Program, Diagnostic> {
     let mut program = input.clone();
     for block in &program.blocks {
-        let mut changes = vec![Change::Put(block_item(block, Phase::Optimization))];
+        let mut changes = vec![Change::put(block_item(block, Phase::Optimization))];
         changes.extend(
             block
                 .instructions
                 .iter()
-                .map(|i| Change::Put(inst_item(i, block.id, Phase::Optimization, false))),
+                .map(|i| Change::put(inst_item(i, block.id, Phase::Optimization, false))),
         );
         recorder.emit(
             Phase::Optimization,
@@ -574,7 +574,7 @@ pub(crate) fn optimize(
                         format!("{before} becomes {}", inst.text()),
                         Some(inst.span),
                         Some(item.id),
-                        vec![Change::Put(item)],
+                        vec![Change::put(item)],
                     )?;
                 }
             }
@@ -598,7 +598,7 @@ pub(crate) fn optimize(
                 ),
                 Some(block.span),
                 Some(item.id),
-                vec![Change::Put(item)],
+                vec![Change::put(item)],
             )?;
         }
     }

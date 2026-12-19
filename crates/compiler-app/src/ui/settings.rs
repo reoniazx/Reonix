@@ -90,7 +90,7 @@ impl Workbench {
             .gap_2()
             .border_b_1()
             .border_color(p.line)
-            .child(Icon::new(IconName::Settings).size_4().text_color(p.blue))
+            .child(Icon::new(IconName::Settings).size_4().text_color(p.accent))
             .child(
                 div()
                     .text_size(px(14.))
@@ -124,7 +124,7 @@ impl Workbench {
                 el.child(
                     div()
                         .text_size(px(11.))
-                        .text_color(p.red)
+                        .text_color(p.error)
                         .child("Could not save settings · see status"),
                 )
             })
@@ -461,7 +461,7 @@ impl Workbench {
                     .accessibility_label(format!("{group_label}: {label}"))
                     .selected(selected)
                     .toggled(selected)
-                    .when(selected, |button| button.text_color(p.blue))
+                    .when(selected, |button| button.text_color(p.accent))
                     .on_click(
                         cx.listener(move |this, _, window, cx| on_select(this, option, window, cx)),
                     )
@@ -535,7 +535,7 @@ impl Workbench {
         let owner = cx.weak_entity();
         Switch::new(id)
             .checked(checked)
-            .color(p.blue)
+            .color(p.accent)
             .accessibility_label(label)
             .on_change(move |value, window, cx| {
                 let _ = owner.update(cx, |this, cx| on_change(this, *value, window, cx));

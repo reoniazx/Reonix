@@ -157,7 +157,7 @@ impl Workbench {
                                 .flex_1()
                                 .min_w_0()
                                 .text_color(if lab.active.is_some() {
-                                    p.amber
+                                    p.warning
                                 } else {
                                     p.muted
                                 })
@@ -183,8 +183,8 @@ impl Workbench {
                         .overflow_y_scroll()
                         .p_2()
                         .rounded_sm()
-                        .bg(p.red.alpha(0.08))
-                        .text_color(p.red)
+                        .bg(p.error.alpha(0.08))
+                        .text_color(p.error)
                         .child(error.clone()),
                 )
             });
@@ -251,11 +251,11 @@ impl Workbench {
                             .rounded_sm()
                             .cursor_pointer()
                             .bg(if active {
-                                p.blue.alpha(0.12)
+                                p.accent.alpha(0.12)
                             } else {
                                 p.background
                             })
-                            .hover(|style| style.bg(p.blue.alpha(0.08)))
+                            .hover(|style| style.bg(p.accent.alpha(0.08)))
                             .child(div().truncate().child(entry.label()))
                             .child(hint(
                                 directory
@@ -365,7 +365,7 @@ impl Workbench {
             .child(
                 div().flex().gap_3().items_center().child(
                     heading(format!("{passed}/{} workloads passed", report.runs.len()))
-                        .text_color(if report.passed() { p.green } else { p.red }),
+                        .text_color(if report.passed() { p.success } else { p.error }),
                 ),
             )
             .children(report.runs.iter().enumerate().map(|(i, run)| {
@@ -379,7 +379,7 @@ impl Workbench {
                             .child(div().flex_1().min_w_0().child(heading(run.target.clone())))
                             .child(
                                 div()
-                                    .text_color(if run.passed { p.green } else { p.red })
+                                    .text_color(if run.passed { p.success } else { p.error })
                                     .child(if run.passed { "Passed" } else { "Failed" }),
                             ),
                     )
@@ -392,7 +392,7 @@ impl Workbench {
                         el.child(mono(run.stderr.clone()).text_color(if run.passed {
                             p.text
                         } else {
-                            p.red
+                            p.error
                         }))
                     })
             }))
@@ -505,7 +505,7 @@ impl Workbench {
                             .small()
                             .outline()
                             .label(c.size.map_or("Default".into(), |n| format!("n = {n}")))
-                            .when(index == i, |b| b.text_color(p.blue))
+                            .when(index == i, |b| b.text_color(p.accent))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.lab.case_index = i;
                                 cx.notify();
@@ -516,12 +516,16 @@ impl Workbench {
             .when(!report.recipe.verify_stdout, |el| {
                 el.child(
                     div()
-                        .text_color(p.amber)
+                        .text_color(p.warning)
                         .child("Stdout verification disabled"),
                 )
             })
             .when(!case.stable_output(), |el| {
-                el.child(div().text_color(p.amber).child("Stdout varied across runs"))
+                el.child(
+                    div()
+                        .text_color(p.warning)
+                        .child("Stdout varied across runs"),
+                )
             });
         if let Some(stats) = metrics.get("elapsed (s)") {
             let peak = case
@@ -560,7 +564,7 @@ impl Workbench {
                                 .flex_1()
                                 .min_w(px(1.))
                                 .h(relative((sample.elapsed_seconds / peak) as f32))
-                                .bg(p.blue.alpha(0.75))
+                                .bg(p.accent.alpha(0.75))
                                 .tooltip(move |window, cx| {
                                     Tooltip::new(format!(
                                         "Run {} · {:.3} ms",
@@ -594,11 +598,11 @@ impl Workbench {
                     let mut result = card(p).child(heading("Baseline comparison"));
                     for row in rows.iter().filter(|row| row.size == case.size) {
                         let color = if row.regression {
-                            p.red
+                            p.error
                         } else if (row.metric == "IPC" && row.change_percent > 0.)
                             || (row.metric != "IPC" && row.change_percent < 0.)
                         {
-                            p.green
+                            p.success
                         } else {
                             p.muted
                         };
@@ -633,7 +637,7 @@ impl Workbench {
                     body = body.child(
                         card(p)
                             .child(heading("Baseline comparison"))
-                            .child(div().text_color(p.amber).child(err.to_string())),
+                            .child(div().text_color(p.warning).child(err.to_string())),
                     )
                 }
             }
@@ -683,7 +687,7 @@ impl Workbench {
                 .when(
                     graph.frames.first().is_none_or(|frame| frame.weight == 0)
                         || report.note.contains("partial"),
-                    |el| el.child(div().text_color(p.amber).child(report.note.clone())),
+                    |el| el.child(div().text_color(p.warning).child(report.note.clone())),
                 )
                 .child(
                     card(p)
@@ -704,6 +708,14 @@ impl Workbench {
                             }),
                         )),
                 );
+        if mode == crate::profile::Mode::Heap && graph.frames[0].weight > 0 {
+            body = body.child(card(p).child(self.allocation_table(
+                report,
+                Some(&capture.recipe.directory),
+                p,
+                cx,
+            )));
+        }
         if !report.heap_history.is_empty() {
             let max = report
                 .heap_history
@@ -728,7 +740,7 @@ impl Workbench {
                                 .flex_1()
                                 .min_w(px(1.))
                                 .h(relative((point.peak as f64 / max) as f32))
-                                .bg(p.green.alpha(0.25))
+                                .bg(p.success.alpha(0.25))
                                 .flex()
                                 .items_end()
                                 .child(
@@ -739,7 +751,7 @@ impl Workbench {
                                         } else {
                                             point.live as f32 / point.peak as f32
                                         }))
-                                        .bg(p.green),
+                                        .bg(p.success),
                                 )
                                 .tooltip(move |window, cx| {
                                     Tooltip::new(label.clone()).build(window, cx)
@@ -798,7 +810,7 @@ impl Workbench {
                         Ok(frames) => flames = flames.child(differential_flames(&frames, p, cx)),
                         Err(error) => {
                             flames =
-                                flames.child(div().text_color(p.amber).child(error.to_string()))
+                                flames.child(div().text_color(p.warning).child(error.to_string()))
                         }
                     }
                 }
@@ -892,9 +904,9 @@ impl Workbench {
                         .h_full()
                         .rounded_sm()
                         .bg(if mode == crate::profile::Mode::Cpu {
-                            p.amber.alpha(0.6)
+                            p.warning.alpha(0.24)
                         } else {
-                            p.green.alpha(0.55)
+                            p.success.alpha(0.24)
                         })
                         .border_1()
                         .border_color(p.canvas)
@@ -936,7 +948,7 @@ impl Workbench {
             .flex_col()
             .gap_3()
             .child(self.lab_result_header(report.title.clone(), p, cx))
-            .when(report.summary.contains("failed"), |el| el.child(div().text_color(p.amber).child(report.summary.clone())))
+            .when(report.summary.contains("failed"), |el| el.child(div().text_color(p.warning).child(report.summary.clone())))
             .when_some(report.summary.split_once("Target termination: ").map(|(_,status)| status), |el, status| el.child(hint(format!("Target · {status}"), p)))
             .when(matches!((&self.lab.baseline, &self.lab.directory), (Some(LabResult::Artifacts(before)),Some(directory)) if &before.directory != directory), |el| el.child(Button::new("lab-diff-artifacts").small().outline().label("Compare with baseline")
                 .disabled(self.lab.active.is_some()).on_click(cx.listener(|this,_,_,cx| this.lab_diff_artifacts(cx)))))
@@ -1015,9 +1027,9 @@ fn differential_flames(
             }
             let delta = (frame.after - frame.before) * 100.;
             let color = if delta > 0.05 {
-                p.red
+                p.error
             } else if delta < -0.05 {
-                p.green
+                p.success
             } else {
                 p.muted
             };
