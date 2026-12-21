@@ -68,13 +68,35 @@ fn run_path(id: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+impl RecipeInput {
+    fn load(self) -> Result<Recipe> {
+        let text = match self {
+            RecipeInput::Path(path) => project::read_file(&path).context("Lab recipe file")?,
+            RecipeInput::Object(value) => serde_json::to_string(&value)?,
+        };
+        Recipe::parse(&text)
+    }
+}
+
 pub(super) fn run(args: RunArgs, cancel: &Cancellation) -> Result<Value> {
     page(args.limit, args.offset, 0)?;
-    let text = match args.recipe {
-        RecipeInput::Path(path) => project::read_file(&path).context("Lab recipe file")?,
-        RecipeInput::Object(value) => serde_json::to_string(&value)?,
-    };
-    let recipe = Recipe::parse(&text)?;
+    execute(
+        args.recipe.load()?,
+        args.action,
+        args.limit,
+        args.offset,
+        cancel,
+    )
+}
+
+fn execute(
+    recipe: Recipe,
+    action: Action,
+    limit: Option<usize>,
+    offset: usize,
+    cancel: &Cancellation,
+) -> Result<Value> {
+    ensure!(!cancel.is_cancelled(), "Cancelled");
     let directory = lab::run_directory(&lab::storage()?)?;
     lab::write_json(&directory.join("recipe.json"), &recipe)?;
     let mut log = String::new();
@@ -85,14 +107,14 @@ pub(super) fn run(args: RunArgs, cancel: &Cancellation) -> Result<Value> {
             log.push('\n');
         }
     };
-    let result = match args.action {
+    let result = match action {
         Action::Test => lab::run_tests(recipe, &directory, cancel, progress).map(LabResult::Tests),
         Action::Benchmark => {
             lab::benchmark(recipe, &directory, cancel, progress).map(LabResult::Benchmark)
         }
         Action::Cpu | Action::Heap => lab::capture(
             recipe,
-            if matches!(args.action, Action::Cpu) {
+            if matches!(action, Action::Cpu) {
                 Mode::Cpu
             } else {
                 Mode::Heap
@@ -105,7 +127,7 @@ pub(super) fn run(args: RunArgs, cancel: &Cancellation) -> Result<Value> {
         Action::Binary | Action::Compiler => lab::collect_artifacts(
             &recipe,
             &directory,
-            matches!(args.action, Action::Compiler),
+            matches!(action, Action::Compiler),
             cancel,
             progress,
         )
@@ -128,7 +150,7 @@ pub(super) fn run(args: RunArgs, cancel: &Cancellation) -> Result<Value> {
             );
         }
     };
-    summarize(&directory, result, args.limit, args.offset)
+    summarize(&directory, result, limit, offset)
 }
 
 #[derive(Deserialize)]
@@ -250,10 +272,10 @@ fn summarize(
                 let mut metrics = case.metrics();
                 let elapsed = metrics.remove("elapsed (s)");
                 let medians: std::collections::BTreeMap<_,_> = metrics.into_iter().map(|(name, value)|(name, value.median)).collect();
-                json!({"size":case.size,"samples":case.samples.len(),"elapsed_seconds":elapsed.map(|s|json!({"median":s.median,"p95":s.p95,"stddev":s.stddev})), "counter_medians":medians,"stdout_stable":case.stable_output()})
+                json!({"insights":case.insights(&report.recipe.performance),"size":case.size,"samples":case.samples.len(),"elapsed_seconds":elapsed.map(|s|json!({"median":s.median,"p95":s.p95,"stddev":s.stddev})), "counter_medians":medians,"stdout_stable":case.stable_output()})
             }).collect::<Vec<_>>();
             let scaling = report.scaling();
-            json!({"kind":"benchmark","case_count":report.cases.len(),"cases":rows,"next_offset":next,
+            json!({"kind":"benchmark","microbenchmark":report.recipe.performance.microbenchmark,"revision":report.revision,"summary":directory.join("summary.md").is_file().then(||directory.join("summary.md")),"case_count":report.cases.len(),"cases":rows,"next_offset":next,
                 "scaling":scaling.iter().skip(offset).take(limit).map(|(a,b,e)|json!({"from":a,"to":b,"observed_exponent":e})).collect::<Vec<_>>(),
                 "verify_stdout":report.recipe.verify_stdout,"build_seconds":report.build_seconds,"report":directory.join("benchmark.json")})
         }
@@ -280,6 +302,7 @@ fn summarize(
                 .map(|point| point.peak)
                 .max();
             json!({"kind":if capture.report.mode == Mode::Cpu {"cpu"} else {"heap"},"size":capture.size,
+                "opportunities":capture.opportunities.iter().take(limit.min(5)).collect::<Vec<_>>(),"opportunity_count":capture.opportunities.len(),
                 "metrics":capture.report.metrics,"recorded_weight":total,"hotspot_count":hotspots.len(),"hotspots":rows,"next_offset":next,
                 "heap_history_peak_bytes":heap_peak,"note":clip(&capture.report.note,600),"report":directory.join("capture.json")})
         }
@@ -341,13 +364,13 @@ pub(super) fn compare(args: CompareArgs) -> Result<Value> {
             });
             let (limit, next) = page(args.limit, args.offset, changes.len())?;
             let rows = changes.iter().skip(args.offset).take(limit).map(|row| {
-                let mut value = json!({"size":row.size,"metric":row.metric,"before":row.baseline,"after":row.current,"change_percent":(row.change_percent*100.).round()/100.,"regression":row.regression});
+                let mut value = json!({"size":row.size,"metric":row.metric,"before":row.baseline,"after":row.current,"change_percent":(row.change_percent*100.).round()/100.,"regression":row.regression,"verdict":row.verdict,"change_ci95_percent":row.change_ci95_percent,"threshold_percent":row.threshold_percent});
                 if row.metric == "elapsed (s)" && row.current > 0. {
                     value["speedup"] = json!(row.baseline / row.current);
                 }
                 value
             }).collect::<Vec<_>>();
-            json!({"kind":"benchmark","metrics_compared":changes.len(),"regression_count":changes.iter().filter(|r|r.regression).count(),
+            json!({"kind":"benchmark","inconclusive_count":changes.iter().filter(|r|r.verdict=="inconclusive").count(),"metrics_compared":changes.len(),"regression_count":changes.iter().filter(|r|r.regression).count(),
                 "stdout_verified":after.recipe.verify_stdout,"regression_threshold_percent":after.recipe.regression_percent,"changes":rows,"next_offset":next})
         }
         (LabResult::Profile(before), LabResult::Profile(after)) => {
@@ -455,4 +478,201 @@ pub(super) fn heap_sites(args: HeapArgs) -> Result<Value> {
         "match_count":sites.len(),"sites":rows,"next_offset":next,"note":clip(&report.note,600),
         "report":directory.join("capture.json")}),
     )
+}
+
+pub(super) fn check(current: &str, baseline: Option<&str>) -> Result<(Value, i32)> {
+    let load = |id: &str| {
+        let path = Path::new(id);
+        if path.is_file() {
+            lab::Benchmark::load(path)
+        } else {
+            lab::Benchmark::load(&run_path(id)?.join("benchmark.json"))
+        }
+    };
+    let report = load(current)?;
+    let changes = if let Some(id) = baseline {
+        lab::compare(&load(id)?, &report)?
+    } else {
+        Vec::new()
+    };
+    let mut failed = changes.iter().any(|row| row.regression);
+    let uncertain = changes.iter().any(|row| row.verdict == "inconclusive");
+    let mut count = 0;
+    let mut cases = Vec::new();
+    for case in &report.cases {
+        let data = case.insights(&report.recipe.performance);
+        count += data.checks.len();
+        failed |= data.checks.iter().any(|c| !c.passed);
+        ensure!(
+            !report.recipe.verify_stdout || case.stable_output(),
+            "Unstable benchmark output"
+        );
+        cases.push(json!({"size":case.size,"insights":data}));
+    }
+    ensure!(
+        count > 0 || baseline.is_some(),
+        "Supply a baseline or configure performance budgets"
+    );
+    let (status, code) = if failed {
+        ("failed", 2)
+    } else if uncertain {
+        ("inconclusive", 3)
+    } else {
+        ("passed", 0)
+    };
+    Ok((
+        json!({"status":status,"checks":count,"cases":cases,"changes":changes,"verify_stdout":report.recipe.verify_stdout}),
+        code,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct OpportunityArgs {
+    run_id: String,
+    related: Option<String>,
+    limit: Option<usize>,
+    #[serde(default)]
+    offset: usize,
+}
+
+pub(super) fn opportunities(args: OpportunityArgs) -> Result<Value> {
+    let load = |id: &str| -> Result<lab::Capture> {
+        let LabResult::Profile(c) = lab::read_result(&run_path(id)?)? else {
+            bail!("Need a CPU or heap capture")
+        };
+        Ok(c)
+    };
+    let capture = load(&args.run_id)?;
+    let other = args.related.as_deref().map(load).transpose()?;
+    if let Some(c) = &other {
+        ensure!(
+            c.report.mode != capture.report.mode && lab::compatible(&capture, c),
+            "Expected the same workload and the opposite profile mode"
+        );
+    }
+    let (limit, next) = page(args.limit, args.offset, capture.opportunities.len())?;
+    let rows = capture
+        .opportunities
+        .iter()
+        .skip(args.offset)
+        .take(limit)
+        .map(|row| {
+            let related = other.as_ref().and_then(|c| {
+                c.opportunities.iter().find(|b| {
+                    b.file == row.file
+                        && b.fingerprint == row.fingerprint
+                        && b.start == row.start
+                        && b.end == row.end
+                        && b.function == row.function
+                })
+            });
+            json!({"primary":row,"related":related})
+        })
+        .collect::<Vec<_>>();
+    Ok(
+        json!({"run_id":args.run_id,"root":capture.recipe.directory,"mode":capture.report.mode,
+        "note":clip(&capture.report.note,600),"related_note":other.as_ref().map(|c|clip(&c.report.note,600)),
+        "coverage_percent":capture.opportunities.iter().map(|r|r.percent).sum::<f64>(),
+        "basis":"Nearest project frame per sample. Static estimates use saved source at capture. Unmapped frames and missing matches are not evidence of zero cost.",
+        "opportunities":rows,"count":capture.opportunities.len(),"next_offset":next}),
+    )
+}
+
+pub(super) fn history(args: ReadArgs, cancel: &Cancellation) -> Result<Value> {
+    let reference = lab::Benchmark::load(&run_path(&args.run_id)?.join("benchmark.json"))?;
+    let entries = lab::history(&lab::storage()?)?
+        .into_iter()
+        .filter(|e| e.kind == "Benchmark" && e.project == reference.recipe.directory)
+        .collect::<Vec<_>>();
+    let (limit, next) = page(args.limit, args.offset, entries.len())?;
+    let mut runs = vec![];
+    for entry in entries.iter().skip(args.offset).take(limit) {
+        ensure!(!cancel.is_cancelled(), "Cancelled");
+        let id = run_id(&entry.directory);
+        let report = lab::Benchmark::load(&entry.directory.join("benchmark.json"));
+        let row = report.and_then(|r| {
+            let changes = lab::compare(&reference, &r)?;
+            let cases = changes.iter().filter(|c| c.metric == "elapsed (s)").map(|c| {
+                let verdict = if id == args.run_id { "reference" } else { c.verdict };
+                json!({"size":c.size,"median_seconds":c.current,"change_percent":c.change_percent,"verdict":verdict})
+            }).collect::<Vec<_>>();
+            Ok(json!({"run_id":id,"created":r.created,"revision":r.revision,"cases":cases}))
+        }).unwrap_or_else(|e| json!({"run_id":id,"skipped":clip(&e.to_string(),160)}));
+        runs.push(row);
+    }
+    Ok(
+        json!({"reference":args.run_id,"runs":runs,"next_offset":next,"project_benchmarks":entries.len(),"microbenchmark":reference.recipe.performance.microbenchmark}),
+    )
+}
+
+pub(super) fn workflow(args: Value, micro: bool, cancel: &Cancellation) -> Result<Value> {
+    let recipe = super::arguments::<RecipeInput>(args["recipe"].clone())?.load()?;
+    let profiles = args["profiles"] == true;
+    let baseline = args["baseline"].as_str();
+    let perf = &recipe.performance;
+    ensure!(
+        !micro || perf.microbenchmark,
+        "Set performance.microbenchmark=true in the paired driver recipe"
+    );
+    ensure!(
+        !profiles || !perf.microbenchmark,
+        "Profile each implementation separately"
+    );
+    let budget = [
+        perf.min_paired_speedup,
+        perf.max_median_ms,
+        perf.max_p95_ms,
+        perf.max_peak_rss_mib,
+        perf.min_ops_per_second,
+        perf.max_cv_percent,
+    ]
+    .iter()
+    .any(Option::is_some);
+    ensure!(
+        micro || budget || baseline.is_some(),
+        "Supply a baseline or configure performance budgets"
+    );
+    let run = |action| execute(recipe.clone(), action, Some(32), 0, cancel);
+    if micro {
+        return run(Action::Benchmark);
+    }
+    let mut result = json!({});
+    if args["scan"] == true {
+        let mut cache = crate::analysis::ScanCache::default();
+        for sort in ["time", "space"] {
+            result[sort] = super::static_analysis::analyze(
+                super::arguments(json!({"root":recipe.directory,"sort":sort}))?,
+                cancel,
+                Some(&mut cache),
+            )?;
+        }
+    }
+    if args["tests"] == true {
+        result["tests"] = run(Action::Test)?;
+        if result["tests"]["passed"] != true {
+            result["status"] = json!("tests_failed");
+            return Ok(result);
+        }
+    }
+    let benchmark = run(Action::Benchmark)?;
+    let (verdict, _) = check(
+        benchmark["run_id"]
+            .as_str()
+            .context("Missing benchmark ID")?,
+        baseline,
+    )?;
+    result["status"] = verdict["status"].clone();
+    result["budget"] = verdict;
+    result["benchmark"] = benchmark;
+    if profiles {
+        let cpu = run(Action::Cpu)?;
+        let heap = run(Action::Heap)?;
+        for (key, a, b) in [("cpu", &cpu, &heap), ("heap", &heap, &cpu)] {
+            result[key] = opportunities(super::arguments(
+                json!({"run_id":a["run_id"],"related":b["run_id"]}),
+            )?)?;
+        }
+    }
+    Ok(result)
 }

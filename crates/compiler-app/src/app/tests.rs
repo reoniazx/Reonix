@@ -1591,7 +1591,7 @@ fn settings_report_save_errors_and_recover(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn lab_runs_and_reopens_persistent_benchmark_at_compact_width(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().expect("lab storage");
-    let recipe = crate::lab::Recipe {
+    let mut recipe = crate::lab::Recipe {
         directory: dir.path().to_owned(),
         command: vec!["/bin/echo".into(), "42".into()],
         expected_stdout: Some("42\n".into()),
@@ -1599,6 +1599,8 @@ fn lab_runs_and_reopens_persistent_benchmark_at_compact_width(cx: &mut TestAppCo
         warmups: 1,
         ..Default::default()
     };
+    recipe.performance.max_median_ms = Some(1000.);
+    recipe.performance.operations_per_launch = Some(10);
     let (handle, view) = fixture_size(cx, 1000., 680.);
     cx.update_window(handle, |_, window, cx| {
         view.update(cx, |this, _| {
@@ -1633,6 +1635,7 @@ fn lab_runs_and_reopens_persistent_benchmark_at_compact_width(cx: &mut TestAppCo
         });
         window.render_frame(cx);
         assert!(window.find("lab-benchmark-results").visible());
+        assert!(window.find("lab-budgets").visible());
         assert!(window.find("lab-benchmark-results").bounds().size.height > px(200.));
         assert!(window.find("lab-benchmark-results").bounds().size.width > px(250.));
         window.click("section-editor", cx);

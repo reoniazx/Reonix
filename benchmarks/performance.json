@@ -1,0 +1,18 @@
+{
+  "name": "Pair counting",
+  "directory": ".",
+  "command": ["python3", "benchmarks/pairs.py", "{n}"],
+  "sizes": [500, 1000, 2000],
+  "warmups": 2,
+  "runs": 20,
+  "verify_stdout": true,
+  "regression_percent": 5,
+  "performance": {
+    "size_is_operations": true,
+    "max_median_ms": 150,
+    "max_p95_ms": 250,
+    "max_peak_rss_mib": 128,
+    "min_ops_per_second": 2000,
+    "rss_regression_percent": 10
+  }
+}

@@ -50,7 +50,7 @@ fn findings(scope: &analysis::Scope, query: &str, offset: usize, limit: usize) -
 fn space(scope: &analysis::Scope) -> Value {
     scope.space_site().map_or(
         Value::Null,
-        |(order, line, operation)| json!({"order":order,"line":line,"operation":operation}),
+        |(order, line, operation)| json!({"order":order,"line":line,"operation":operation,"basis":scope.space_basis(),"cumulative_items":scope.space_traffic()}),
     )
 }
 
@@ -137,7 +137,7 @@ pub(super) fn analyze(
         "candidate_count":candidates.len(), "candidates":rows,"next_offset":next,
         "issue_count":report.issues.len(),"issues":report.issues.iter().take(3).map(|e|clip(e, 300)).collect::<Vec<_>>(),
         "sort":sort,
-        "note":"Static estimates only. O models loops and selected calls. S ranks recognized operations assuming retained inserts and n items per materialization. Unknown sizes are unranked, null means no modeled site. Verify lifetimes and peak memory with a profile."
+        "note":"Static estimates only. O models loops and selected calls. S estimates retained items at one site. Rust loop-local collections may be temporary. Cumulative items describe traffic at that site. Unknown sizes are unranked, null means no modeled site. Verify lifetimes and peak memory with a profile."
     }))
 }
 

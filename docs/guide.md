@@ -33,7 +33,7 @@ For layout verification, launch the bundled executable with `--window-size=1280x
 
 ## AI agent access
 
-Reonix exposes its analysis and Performance Lab as a local MCP server and a headless CLI. Agents can delegate code scanning, source inspection, profiling, tests, repeatable measurements and baseline comparison to the same engines used by the native app. They receive compact JSON reports with source locations, measured counters, and IDs for the full experiments. Each list defaults to eight rows and accepts `limit` (1–50) and `offset`; continue with `next_offset` when it is present.
+Reonix exposes its analysis and Performance Lab as a local MCP server and a headless CLI. Agents can delegate code scanning, source inspection, profiling, tests, repeatable measurements and baseline comparison to the same engines used by the native app. They receive compact JSON reports with source locations, measured counters, and IDs for the full experiments. The original Lab and scan lists default to eight rows and accept `limit` (1–50) and `offset`; continue with `next_offset` when it is present.
 
 ### Find time and space hotspots from the terminal
 
@@ -95,6 +95,8 @@ The client starts the local subprocess over stdio. Source analysis reads saved f
 | `compare_lab_runs` | Compare `baseline` and `current` run IDs. Checks workload compatibility using the Lab's existing comparison logic and returns median changes, elapsed speedup and regression flags, or changes in normalized stack share. |
 
 ### Use the CLI from any coding agent
+
+See [agent optimization tools](agent-cli.md#agent-optimization-tools) for session control, workload checks and capture analysis. Lab workflows, microbenchmarks, live counters and Git bisect can execute commands with your account permissions.
 
 The `agent` command supports identical tools and arguments, using JSON output on stdout. Discover the input schemas with `agent tools`; pass a JSON object as one argument or use `-` to pipe the object on stdin.
 
@@ -299,7 +301,7 @@ Omitted fields get defaults. For an existing binary or other language, set `carg
 
 - **Benchmark** reports median, mean, sample standard deviation, minimum, maximum, interpolated P95/P99 and per-launch elapsed time. Build time and warmups are excluded from measured elapsed summaries. The wall-clock measurement includes starting the timing wrapper and process; use a representative workload long enough to dominate process startup for micro-optimization. Available process counters include CPU times, retired instructions, cycles, IPC, peak footprint, RSS, page faults, context switches and block I/O operations. Missing counters remain absent. The OS timing tool rounds user/system CPU time.
 - **Input scaling** replaces `{n}` in the command and arguments for each increasing positive size. It shows the observed local scaling exponent from elapsed medians. Profiles and traces use `profile_size` or the first size. The exponent describes observed behavior over those inputs.
-- **Baseline** pins an immutable benchmark, CPU/heap capture, compiler artifact or size report. Run again with the same workload after changing code or build flags. Benchmark comparison checks machine/OS description, target, runtime arguments/environment, run counts, stdin fingerprint and, by default, stable identical stdout fingerprints; deliberate nondeterministic output can use `verify_stdout: false` on both runs. `expected_stdout` enforces exact output bytes on each launch, including warmups. The report marks median changes above the configured threshold and displays elapsed speedup. These are descriptive results; keep the system idle and use enough samples for a stable distribution.
+- **Baseline** pins an immutable benchmark, CPU/heap capture, compiler artifact or size report. Run again with the same workload after changing code or build flags. Benchmark comparison checks machine/OS description, target, runtime arguments/environment, run counts, stdin fingerprint and, by default, stable identical stdout fingerprints; deliberate nondeterministic output can use `verify_stdout: false` on both runs. `expected_stdout` enforces exact output bytes on each launch, including warmups. The report displays elapsed speedup and evaluates median changes against the limits below. Keep the system idle and use enough samples for a stable distribution.
 - **CPU / Heap** run the prepared target with the recipe arguments, environment, stdin and timeout. Python script mode and Node use runtime-aware profiles. Native stacks use macOS sampling; the first 60 seconds can contribute stacks while process counters cover the whole launch. A flat hotspot list ranks self weight, shows inclusive weight and opens a source location when supplied by the profiler. Flame graphs support zooming and normalized differential stack share, including removed and added paths. The native heap history charts live bytes and peaks over allocation/free event order.
 - **Binary size** collects real ARM64 Mach-O section sizes, file bytes and ranked symbol spans. Mach-O symbol spans are estimated from adjacent symbol addresses and section boundaries and include padding. The namespace grouping is an estimate from demangled text symbol names, with ambiguous names grouped as unattributed.
 - **Compiler IR** uses the actual Cargo package and selected target configuration to emit MIR, LLVM IR, ARM64 assembly and LLVM optimization remarks. Select a single bin if the project has several. Pin a compiler artifact or binary-size result and use **Compare with baseline** to produce unified diffs of corresponding files.
@@ -308,6 +310,64 @@ Omitted fields get defaults. For an existing binary or other language, set `carg
 The Lab stores recipes, results, logs and native trace bundles in `~/Library/Application Support/Reonix/Lab` (override with `REONIX_LAB_PATH`). Every experiment has its own directory. History restores completed reports across launches; **Load workload** restores their recipe and **Reveal files** opens the result directory in Finder. Benchmarks include raw JSON and long-format CSV; profiles include the call tree and underlying tool output where available. Trace and malloc histories can use substantial disk space. Recipes contain the environment overrides you enter and are saved locally. Use saved, trusted code and keep the workload, input data, toolchain and system conditions consistent between measurements.
 
 Verify end-to-end features with `cargo test --workspace`, `cargo test -p reonix live_lab_profile_arguments_environment_and_stdin -- --ignored --nocapture`, and `cargo test -p reonix live_lab_trace_and_export -- --ignored --nocapture`. The last two use the installed runtime and macOS recording tools.
+
+### Optimize a workload
+
+From the repository root, build once with `cargo build --release --locked -p reonix`. Each command below runs a separate example. Review workload commands before running them. The runner stores experiments in Lab History and returns the exit status from `reonix check`.
+
+```sh
+python3 scripts/optimize.py benchmarks/profile.json --profiles
+python3 scripts/optimize.py benchmarks/micro.json
+python3 scripts/optimize.py benchmarks/micro-python.json
+```
+
+To run your own workload, copy a recipe, set an absolute `directory`, choose representative inputs and set budgets. Use `--baseline RUN_ID` to compare with a compatible saved report. A recipe without budgets requires a baseline. The optional `--profiles` flag executes two additional launches of a regular workload. Use it only when repetition is safe. Profile one implementation at a time. The Python adapter expects the script directly after the interpreter.
+
+In the app, paste the JSON into **Performance Lab → Workload** and choose **Benchmark**, **CPU** or **Heap**. Set the directory to the repository root when starting the app from Finder. Open saved results from **History**. The Rust example requires a writable `target` directory.
+
+#### In-process A/B benchmarks
+
+[The Rust driver](../benchmarks/micro_demo.rs) imports [micro.rs](../benchmarks/micro.rs). [The Python driver](../benchmarks/micro.py) provides the same `pair(baseline, candidate)` interface. Use deterministic, repeatable functions. Prepare input outside the calls. For Rust, apply `black_box` to inputs. Both helpers check equality before and after measurement. The timing includes call, loop and result disposal costs. Mutable state, compiler transformations and shared caches can affect results. Use separate correctness tests as well.
+
+Set `performance.microbenchmark` to true. Each independent launch measures both variants inside one process. The driver calibrates each batch to roughly 2 ms or more, up to 2²⁸ iterations. Calibration warms the code before a separate measured batch. Measured launches alternate AB and BA. Warmup launches are discarded. The first stdout line must be JSON `[[baseline_batch_ns,iterations],[candidate_batch_ns,iterations]]` in logical A/B order. Remaining bytes count as output for verification. The total limit is 16 KiB. Custom drivers must respect `REONIX_ORDER` and provide accurate timings.
+
+Elapsed time, scaling and time budgets use candidate time per invocation. Leave `operations_per_launch` unset and `size_is_operations` false. The median of paired A/B ratios gives speedup. Values above 1 favor B. The 95% sign-test interval requires six pairs and assumes independent, similarly distributed ratios. The optional `min_paired_speedup` budget checks the point estimate. Inspect the interval and drift before claiming a speedup. Process counters and RSS cover both variants, calibration and runtime startup. CSV and JSON keep batch sizes, durations and launch time. Comparing a regular benchmark with a microbenchmark is rejected.
+
+#### Optimization opportunities
+
+New CPU and heap captures rank source functions by measured weight. Each stack contributes its self weight once at the nearest frame with a project source location. A library call can therefore contribute to its caller. The app shows up to 12 functions and eight weighted line links per function. Select a line to open the current file. Weights describe the recorded samples or heap bytes. CPU samples may include waits. Python heap captures represent live traced bytes and V8 uses sampled bytes.
+
+Coverage shows how much recorded weight maps to saved rows. Analysis considers the 128 heaviest mapped files and retains up to 1,000 functions. Missing symbols, unsupported files, parser errors, generated code and stale line data can reduce accuracy. Older captures require a new recording for this view. Keep sources and binaries in sync. See [agent commands](agent-cli.md#rank-functions-and-track-revisions) to join CPU and heap results.
+
+Static estimates are heuristic. Rust scans recognize direct traversal of disjoint slice chunks and distinguish a directly bound loop-local `collect` or `to_vec` with simple read-only uses from potentially retained collections. JSON `space.basis` records the assumption. `space.cumulative_items` estimates total items at the same site across iterations. Other uses, shadowing, macros, unresolved method types and implicit captures can obscure lifetimes. The analyzer follows selected same-file Rust calls and cannot prove peak memory. See [advanced tools and ownership limits](advanced.md).
+
+### Performance budgets and measurement quality
+
+Add an optional `performance` object to the workload. The example below assumes each process performs 10,000 operations. Replace the limits with values for your workload. Omit any check you do not need.
+
+```json
+{
+  "performance": {
+    "operations_per_launch": 10000,
+    "max_median_ms": 50,
+    "max_p95_ms": 80,
+    "max_peak_rss_mib": 128,
+    "min_ops_per_second": 200000,
+    "max_cv_percent": 10,
+    "rss_regression_percent": 10
+  }
+}
+```
+
+For variable workloads where each item represents one operation, replace `operations_per_launch` with `"size_is_operations": true` and provide `sizes`. Both ops/s and ns/op use the median launch time including startup. They estimate amortized cost. They cannot tell you the latency of individual calls.
+
+**Budgets** apply to each input independently. Peak RSS takes the largest observed RSS over all measured launches. A missing required measurement fails its budget. The sample coefficient of variation (CV) is standard deviation divided by mean, expressed as a percentage. **Second half** compares the last half's median to the first half's median for six or more launches, skipping the middle launch for odd counts. From eight samples, the chart highlights values beyond the quartiles by more than 1.5 interquartile ranges. Every sample stays in the results. Use **Copy summary** for a Markdown table of all inputs or **Reveal files** to open the saved `summary.md` for new benchmarks.
+
+**Baseline** evaluates elapsed time using `regression_percent` (default 5). Set `performance.rss_regression_percent` to also compare median RSS. Other counters such as IPC help diagnose changes and do not trigger regressions. The current recipe sets the limits. Operation counts must match.
+
+The median interval uses a two-sided binomial sign test with at least 95% coverage under independent, identically distributed launches. It needs six observations. The change interval combines two 97.5% median intervals using the lowest and highest possible ratios within those bounds. It needs at least seven observations per report. A regression requires the whole change interval to exceed the limit. An interval crossing the limit or too few samples gives an inconclusive result. Coverage applies per comparison. Check for drift or background activity before interpreting results.
+
+See [automated checks](agent-cli.md#automated-performance-checks) for CI usage.
 
 ## Explore the Mini pipeline
 

@@ -1,0 +1,10 @@
+{
+  "name": "Equal pairs · Rust A/B",
+  "directory": ".",
+  "build": ["rustc", "--edition=2024", "-O", "benchmarks/micro_demo.rs", "-o", "target/reonix-micro-demo"],
+  "command": ["./target/reonix-micro-demo", "{n}"],
+  "sizes": [500, 1000, 2000],
+  "runs": 12,
+  "warmups": 2,
+  "performance": {"microbenchmark": true, "min_paired_speedup": 1.0, "min_ops_per_second": 10000}
+}

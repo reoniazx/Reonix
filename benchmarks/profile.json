@@ -1,0 +1,10 @@
+{
+  "name": "Equal pairs · CPU and heap",
+  "directory": ".",
+  "command": ["python3", "benchmarks/profile_demo.py"],
+  "env": {"PYTHONDONTWRITEBYTECODE": "1"},
+  "runs": 8,
+  "warmups": 1,
+  "expected_stdout": "10000\n",
+  "performance": {"max_median_ms": 1000}
+}

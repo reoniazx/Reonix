@@ -1,0 +1,28 @@
+{
+  "name": "Equal pairs \u00b7 C++ A/B",
+  "directory": ".",
+  "build": [
+    "clang++",
+    "-O3",
+    "-std=c++17",
+    "benchmarks/micro_demo.cpp",
+    "-o",
+    "target/reonix-cpp"
+  ],
+  "command": [
+    "./target/reonix-cpp",
+    "{n}"
+  ],
+  "sizes": [
+    500,
+    1000,
+    2000
+  ],
+  "runs": 12,
+  "warmups": 2,
+  "performance": {
+    "microbenchmark": true,
+    "min_paired_speedup": 1.0,
+    "min_ops_per_second": 1000
+  }
+}

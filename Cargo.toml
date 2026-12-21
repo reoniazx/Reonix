@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/compiler-core", "crates/compiler-app"]
+members = ["crates/compiler-core", "crates/compiler-app", "crates/reonix-probe"]
 default-members = ["crates/compiler-app"]
 resolver = "2"
 

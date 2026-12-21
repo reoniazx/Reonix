@@ -1,7 +1,9 @@
 //! Static inventory. No Cargo commands, build scripts or project code run here.
 pub mod graph;
 mod growth;
+mod lifetime;
 use growth::Growth;
+pub(crate) use lifetime::summaries as ownership_summaries;
 use rayon::prelude::*;
 mod selection;
 mod trees;
@@ -62,6 +64,8 @@ pub struct Scope {
     pub operations: usize,
     pub findings: Vec<Finding>,
     pub time_line: Option<usize>,
+    local_space: bool,
+    traffic: Option<Growth>,
     space: Option<(Option<Growth>, usize, String)>,
     growth: Growth,
     unknown: bool,
@@ -93,7 +97,10 @@ impl Scope {
     // Model retained items, not allocation traffic. A copy of unknown size
     // stays unranked. Keep the dominant known site for source navigation.
     fn record_space(&mut self, name: &str, work: Option<Growth>, line: usize) {
-        let estimate = match name {
+        self.record_storage(name, work, line, false);
+    }
+    fn record_storage(&mut self, name: &str, work: Option<Growth>, line: usize, local: bool) {
+        let traffic = match name {
             "push"
             | "append"
             | "push_back"
@@ -109,11 +116,36 @@ impl Scope {
             | "alloc" | "make" | "slice" | "concat" | "extend" | "to_owned" | "to_string" => None,
             _ => return,
         };
+        let estimate = if local { Some(Growth::LINEAR) } else { traffic };
+        if local {
+            self.note(
+                line,
+                format!(
+                    "{name} · likely loop-local · assume S(n) per collection · cumulative {}",
+                    traffic.map_or("Unknown".into(), Growth::order)
+                ),
+                true,
+            );
+        }
         if self.space.as_ref().is_none_or(|site| estimate > site.0) {
+            self.local_space = local;
+            self.traffic = traffic;
             self.space = Some((estimate, line, name.to_owned()));
         }
     }
 
+    pub fn space_traffic(&self) -> Option<String> {
+        self.traffic.map(Growth::order)
+    }
+    pub fn space_basis(&self) -> &'static str {
+        if self.local_space {
+            "likely_loop_local"
+        } else if self.space_rank().is_none() {
+            "unknown"
+        } else {
+            "assumed_retained"
+        }
+    }
     pub fn space_rank(&self) -> Option<(usize, usize)> {
         let g = self.space.as_ref()?.0?;
         Some((g.0, g.1))
@@ -401,6 +433,23 @@ pub fn scan_with_progress(
     result
 }
 
+pub(crate) fn profile_scopes(
+    path: &Path,
+    cancel: &Cancellation,
+) -> Result<(String, Vec<Scope>), String> {
+    let text = project::read_file(path).map_err(|e| e.to_string())?;
+    let scopes = match Language::from_path(path) {
+        Language::Rust => rust_scopes(&text)?,
+        Language::Mini => vec![mini_scope(&text, cancel)?],
+        Language::Other(d) => trees::scopes(d, &text, cancel)?,
+        Language::Text => return Err("Unsupported file".into()),
+    };
+    let hash = text.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+    });
+    Ok((format!("{hash:016x}"), scopes))
+}
+
 fn parse_file(
     path: &Path,
     language: Language,
@@ -629,6 +678,9 @@ fn mini_inventory(
 
 #[derive(Default)]
 struct Inventory {
+    summaries: std::rc::Rc<lifetime::Summaries>,
+    local_sites: std::collections::HashSet<usize>,
+    chunk_passes: std::collections::HashSet<usize>,
     scopes: Vec<Scope>,
     current: Scope,
     depth: usize,
@@ -646,6 +698,7 @@ fn rust_scopes(text: &str) -> Result<Vec<Scope>, String> {
 
 fn rust_inventory(text: &str, file: &syn::File, selection: Option<Span>) -> Vec<Scope> {
     let mut inv = Inventory {
+        summaries: lifetime::summaries(file).into(),
         selection,
         ..Default::default()
     };
@@ -679,6 +732,9 @@ impl Inventory {
             selection: self.selection,
             ..Default::default()
         };
+        child.summaries = self.summaries.clone();
+        child.local_sites = lifetime::local_sites(block, &self.summaries);
+        child.current.language = "Rust";
         child.current.span = span;
         child.current.name = sig.ident.to_string();
         child.current.start = sig.ident.span().start().line;
@@ -692,12 +748,17 @@ impl Inventory {
         self.scopes.push(child.current);
         self.scopes.extend(child.scopes);
     }
-    fn call(&mut self, line: usize, name: &str, method: bool) {
+    fn call(&mut self, line: usize, name: &str, method: bool, local: bool) {
         let s = &mut self.current;
         s.calls += 1;
         s.callees.push(name.to_owned());
         if name != s.name {
-            s.record_space(name, (!self.unknown_bound).then_some(self.growth), line);
+            s.record_storage(
+                name,
+                (!self.unknown_bound).then_some(self.growth),
+                line,
+                local,
+            );
         }
         if method && name != s.name {
             let cost = match name {
@@ -785,7 +846,9 @@ impl<'a> Visit<'a> for Inventory {
                 .rust_paths
                 .push(vec!["self".into(), item.ident.to_string()]);
         }
+        let outer = std::mem::take(&mut self.summaries);
         visit::visit_item_mod(self, item);
+        self.summaries = outer;
     }
     fn visit_item_use(&mut self, item: &'a syn::ItemUse) {
         if !included(self.selection, item.span().byte_range()) {
@@ -883,6 +946,13 @@ impl<'a> Visit<'a> for Inventory {
                 s.loops += 1;
                 s.depth = s.depth.max(self.depth);
                 let estimate = match e {
+                    Expr::ForLoop(f)
+                        if self
+                            .chunk_passes
+                            .contains(&f.for_token.span.byte_range().start) =>
+                    {
+                        (Some(Growth::FIXED), "disjoint chunks · one aggregate pass")
+                    }
                     Expr::ForLoop(f) => match &*f.expr {
                         Expr::Range(r) if r.end.is_none() => (None, "open range"),
                         Expr::Range(r)
@@ -927,6 +997,7 @@ impl<'a> Visit<'a> for Inventory {
                     (self.depth, self.growth, self.unknown_bound) = enclosing;
                     self.visit_expr(&f.expr);
                     (self.depth, self.growth, self.unknown_bound) = inner;
+                    self.chunk_passes.extend(lifetime::chunk_passes(f));
                     self.visit_pat(&f.pat);
                     self.visit_block(&f.body);
                     (self.depth, self.growth, self.unknown_bound) = enclosing;
@@ -949,14 +1020,21 @@ impl<'a> Visit<'a> for Inventory {
                 if let Expr::Path(p) = &*c.func
                     && let Some(id) = p.path.segments.last()
                 {
-                    self.call(line, &id.ident.to_string(), false);
+                    self.call(line, &id.ident.to_string(), false, false);
                 } else {
                     self.current.calls += 1;
                 }
             }
-            Expr::MethodCall(c) if included(self.selection, c.method.span().byte_range()) => {
-                self.call(c.method.span().start().line, &c.method.to_string(), true)
-            }
+            Expr::MethodCall(c) if included(self.selection, c.method.span().byte_range()) => self
+                .call(
+                    c.method.span().start().line,
+                    &c.method.to_string(),
+                    true,
+                    self.depth > 0
+                        && self
+                            .local_sites
+                            .contains(&c.method.span().byte_range().start),
+                ),
             Expr::Binary(b) => self.operation(b.op.span(), "binary operator"),
             Expr::Unary(u) => self.operation(u.op.span(), "unary operator"),
             Expr::Assign(a) => self.operation(a.eq_token.span, "assignment"),

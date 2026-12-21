@@ -12,6 +12,8 @@ pub(crate) struct Capture {
     pub input_fingerprint: Option<String>,
     #[serde(default)]
     pub test_selection: Option<Vec<String>>,
+    #[serde(default)]
+    pub opportunities: Vec<opportunities::Opportunity>,
     pub report: profile::Report,
 }
 
@@ -102,7 +104,20 @@ pub(crate) fn capture(
     )?;
     ensure!(!token.is_cancelled(), "Capture cancelled");
     let input_fingerprint = recipe.stdin.as_deref().map(fingerprint_file).transpose()?;
+    log("Matching profile stacks to project functions…".into());
+    let opportunities = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                opportunities::rank(&report.graph, &recipe.directory, token)
+            })
+            .ok()
+            .and_then(|handle| handle.join().ok())
+            .unwrap_or_default()
+    });
+    ensure!(!token.is_cancelled(), "Capture cancelled");
     let capture = Capture {
+        opportunities,
         recipe,
         size,
         created: timestamp(),
@@ -127,24 +142,31 @@ pub(crate) struct DifferentialFrame {
 }
 
 pub(crate) fn differential(before: &Capture, after: &Capture) -> Result<Vec<DifferentialFrame>> {
-    let a = &before.recipe;
-    let b = &after.recipe;
     ensure!(
-        before.report.mode == after.report.mode
-            && before.input_fingerprint == after.input_fingerprint
-            && before.size == after.size
-            && a.directory == b.directory
-            && a.command == b.command
-            && a.args == b.args
-            && a.env == b.env
-            && a.stdin == b.stdin
-            && testing::same_scope(&a.rust_tests, &b.rust_tests)
-            && a.python_tests == b.python_tests
-            && before.test_selection == after.test_selection
-            && a.cargo.as_ref().map(|c| (&c.package, &c.bin))
-                == b.cargo.as_ref().map(|c| (&c.package, &c.bin)),
+        before.report.mode == after.report.mode && compatible(before, after),
         "Profile mode or workload differs"
     );
+    build_diff(before, after)
+}
+
+pub(crate) fn compatible(before: &Capture, after: &Capture) -> bool {
+    let a = &before.recipe;
+    let b = &after.recipe;
+    before.input_fingerprint == after.input_fingerprint
+        && before.size == after.size
+        && a.directory == b.directory
+        && a.command == b.command
+        && a.args == b.args
+        && a.env == b.env
+        && a.stdin == b.stdin
+        && testing::same_scope(&a.rust_tests, &b.rust_tests)
+        && a.python_tests == b.python_tests
+        && before.test_selection == after.test_selection
+        && a.cargo.as_ref().map(|c| (&c.package, &c.bin))
+            == b.cargo.as_ref().map(|c| (&c.package, &c.bin))
+}
+
+fn build_diff(before: &Capture, after: &Capture) -> Result<Vec<DifferentialFrame>> {
     let mut result = vec![DifferentialFrame {
         label: "All stacks".into(),
         before: 0.,
@@ -229,6 +251,7 @@ mod tests {
     fn differential_keeps_removed_and_added_stacks_and_self_weight() -> Result<()> {
         let recipe = Recipe::default();
         let before = Capture {
+            opportunities: vec![],
             recipe: recipe.clone(),
             size: None,
             created: 0,

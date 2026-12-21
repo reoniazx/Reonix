@@ -120,6 +120,31 @@ impl Benchmark {
                 && result.cases.iter().all(|c| !c.samples.is_empty()),
             "Unsupported or incomplete benchmark report"
         );
+        let recipe = &result.recipe;
+        recipe.performance.validate(&recipe.sizes)?;
+        ensure!(
+            (0.0..=100.).contains(&recipe.regression_percent)
+                && recipe.sizes.iter().all(|&n| n > 0)
+                && recipe.sizes.windows(2).all(|w| w[0] < w[1])
+                && (1..=500).contains(&recipe.runs)
+                && result.cases.iter().map(|case| case.size).eq(recipe.cases())
+                && result
+                    .cases
+                    .iter()
+                    .all(|case| case.samples.len() == recipe.runs
+                        && case.samples.iter().all(|s| s.elapsed_seconds > 0.
+                            && s.elapsed_seconds <= 86400.
+                            && (if recipe.performance.microbenchmark {
+                                s.counters
+                                    .get("baseline ns/op")
+                                    .is_some_and(|v| *v > 0. && *v <= 8.64e13)
+                                    && s.elapsed_seconds >= 1e-20
+                            } else {
+                                !s.counters.contains_key("baseline ns/op")
+                            })
+                            && !s.counters.contains_key("elapsed (s)"))),
+            "Incomplete or invalid benchmark samples"
+        );
         Ok(result)
     }
 
@@ -140,6 +165,29 @@ impl Benchmark {
             })
             .collect()
     }
+}
+
+// First line contains two (batch duration in ns, iterations) pairs in logical A/B order.
+// The remaining bytes are the deterministic answer, independent of timing and calibration.
+fn parse_pair(bytes: &[u8]) -> Result<([[u64; 2]; 2], &[u8])> {
+    let end = bytes
+        .iter()
+        .position(|&b| b == b'\n')
+        .context("Missing microbenchmark header")?;
+    let [[a, n], [b, m]]: [[u64; 2]; 2] = serde_json::from_slice(&bytes[..end])
+        .context("Expected [[baseline_ns,count],[candidate_ns,count]]")?;
+    ensure!(
+        n > 0
+            && m > 0
+            && n <= 1_000_000_000
+            && m <= 1_000_000_000
+            && a > 0
+            && b > 0
+            && a <= 86_400_000_000_000
+            && b <= 86_400_000_000_000,
+        "Invalid microbenchmark durations or iteration counts"
+    );
+    Ok(([[a, n], [b, m]], &bytes[end + 1..]))
 }
 
 fn machine() -> String {
@@ -261,6 +309,17 @@ pub(crate) fn benchmark(
                 .arg(&timings)
                 .arg(launch.get_program())
                 .args(launch.get_args());
+            let micro = recipe.performance.microbenchmark;
+            if micro {
+                command.env(
+                    "REONIX_ORDER",
+                    if (index + recipe.warmups).is_multiple_of(2) {
+                        "AB"
+                    } else {
+                        "BA"
+                    },
+                );
+            }
             let mut hash = 0xcbf29ce484222325u64;
             let mut stdout_bytes = 0usize;
             let mut output_matches = true;
@@ -278,6 +337,10 @@ pub(crate) fn benchmark(
                             &chunk[..chunk.len().min(16 * 1024 - preview.len())],
                         );
                     }
+                    if micro {
+                        stdout_bytes += chunk.len();
+                        return;
+                    }
                     for &byte in chunk {
                         hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
                     }
@@ -292,6 +355,30 @@ pub(crate) fn benchmark(
                 progress(String::from_utf8_lossy(&preview).into_owned());
             }
             let result = checked(result)?;
+            let mut elapsed_seconds = result.elapsed.as_secs_f64();
+            let mut counters = counters(&std::fs::read_to_string(&timings)?);
+            if micro {
+                ensure!(
+                    stdout_bytes == preview.len(),
+                    "Microbenchmark stdout exceeds 16 KiB"
+                );
+                let ([[a, n], [b, m]], output) = parse_pair(&preview)?;
+                elapsed_seconds = b as f64 / m as f64 * 1e-9;
+                counters.insert("baseline ns/op".into(), a as f64 / n as f64);
+                counters.insert("baseline iterations".into(), n as f64);
+                counters.insert("candidate iterations".into(), m as f64);
+                counters.insert("baseline batch ns".into(), a as f64);
+                counters.insert("candidate batch ns".into(), b as f64);
+                counters.insert("launch (s)".into(), result.elapsed.as_secs_f64());
+                stdout_bytes = output.len();
+                output_matches = recipe
+                    .expected_stdout
+                    .as_ref()
+                    .is_none_or(|s| s.as_bytes() == output);
+                for &byte in output {
+                    hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+                }
+            }
             if let Some(expected) = &recipe.expected_stdout {
                 ensure!(
                     output_matches && stdout_bytes == expected.len(),
@@ -301,8 +388,8 @@ pub(crate) fn benchmark(
             }
             if !warmup {
                 case.samples.push(Sample {
-                    elapsed_seconds: result.elapsed.as_secs_f64(),
-                    counters: counters(&std::fs::read_to_string(&timings)?),
+                    elapsed_seconds,
+                    counters,
                     stdout_hash: format!("{hash:016x}"),
                     stdout_bytes,
                 });
@@ -342,11 +429,12 @@ pub(crate) fn benchmark(
         }
     }
     crate::project::write_file(&directory.join("samples.csv"), &csv)?;
+    crate::project::write_file(&directory.join("summary.md"), &report.summary())?;
     write_json(&directory.join("benchmark.json"), &report)?;
     Ok(report)
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct Comparison {
     pub size: Option<u64>,
     pub metric: String,
@@ -354,6 +442,9 @@ pub(crate) struct Comparison {
     pub current: f64,
     pub change_percent: f64,
     pub regression: bool,
+    pub threshold_percent: Option<f64>,
+    pub change_ci95_percent: Option<[f64; 2]>,
+    pub verdict: &'static str,
 }
 
 pub(crate) fn compare(before: &Benchmark, after: &Benchmark) -> Result<Vec<Comparison>> {
@@ -395,6 +486,15 @@ pub(crate) fn compare(before: &Benchmark, after: &Benchmark) -> Result<Vec<Compa
         a.verify_stdout == b.verify_stdout,
         "Stdout verification policy differs"
     );
+    ensure!(
+        a.performance.microbenchmark == b.performance.microbenchmark,
+        "Measurement modes differ"
+    );
+    ensure!(
+        a.performance.operations_per_launch == b.performance.operations_per_launch
+            && a.performance.size_is_operations == b.performance.size_is_operations,
+        "Operation counts differ"
+    );
     let mut comparisons = Vec::new();
     for current in &after.cases {
         let previous = before
@@ -410,7 +510,15 @@ pub(crate) fn compare(before: &Benchmark, after: &Benchmark) -> Result<Vec<Compa
             "Workload stdout changed or varied between launches; cannot validate comparable results"
         );
         let old = previous.metrics();
-        for (metric, stats) in current.metrics() {
+        let new = current.metrics();
+        if b.performance.rss_regression_percent.is_some() {
+            ensure!(
+                old.get("max RSS (bytes)").is_some_and(|v| v.median > 0.)
+                    && new.contains_key("max RSS (bytes)"),
+                "RSS comparison requires complete RSS measurements and a positive baseline"
+            );
+        }
+        for (metric, stats) in new {
             let Some(prior) = old.get(&metric) else {
                 continue;
             };
@@ -418,12 +526,43 @@ pub(crate) fn compare(before: &Benchmark, after: &Benchmark) -> Result<Vec<Compa
                 continue;
             }
             let change_percent = (stats.median / prior.median - 1.) * 100.;
-            let regression = if metric == "IPC" {
-                change_percent < -b.regression_percent
-            } else {
-                change_percent > b.regression_percent
+            let threshold_percent = match metric.as_str() {
+                "elapsed (s)" => Some(b.regression_percent),
+                "max RSS (bytes)" => b.performance.rss_regression_percent,
+                _ => None,
             };
+            // Two 97.5% intervals give at least 95% joint coverage by the union bound.
+            let bounds = |case: &Case| {
+                let samples = case
+                    .samples
+                    .iter()
+                    .map(|s| {
+                        if metric == "elapsed (s)" {
+                            s.elapsed_seconds
+                        } else {
+                            s.counters[&metric]
+                        }
+                    })
+                    .collect();
+                insights::interval(samples, 0.025)
+            };
+            let change_ci95_percent = threshold_percent.and_then(|_| {
+                let [lo, hi] = bounds(previous)?;
+                let [a, b] = bounds(current)?;
+                (lo > 0.).then(|| [(a / hi - 1.) * 100., (b / lo - 1.) * 100.])
+            });
+            let verdict = match (threshold_percent, change_ci95_percent) {
+                (None, _) => "diagnostic",
+                (Some(limit), Some([low, _])) if low > limit + 1e-10 => "regression",
+                (Some(limit), Some([_, high])) if high < -limit - 1e-10 => "improved",
+                (Some(limit), Some([_, high])) if high <= limit + 1e-10 => "within limit",
+                _ => "inconclusive",
+            };
+            let regression = verdict == "regression";
             comparisons.push(Comparison {
+                verdict,
+                threshold_percent,
+                change_ci95_percent,
                 size: current.size,
                 metric,
                 baseline: prior.median,
@@ -486,4 +625,49 @@ mod tests {
         assert!(compare(&saved, &changed).is_err());
         Ok(())
     }
+}
+
+#[test]
+fn paired_samples_alternate_and_ignore_calibration_and_startup() -> Result<()> {
+    for invalid in [
+        b"".as_slice(),
+        b"[[10,0],[2,1]]\n",
+        b"[[1,1],[0,1]]\n",
+        b"nonsense\n",
+    ] {
+        assert!(parse_pair(invalid).is_err());
+    }
+    let dir = tempfile::tempdir()?;
+    let recipe = Recipe {
+        directory: dir.path().into(),
+        command: vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            r#"echo "$REONIX_ORDER" >> order; echo '[[400,2],[500,5]]'; echo answer"#.into(),
+        ],
+        expected_stdout: Some("answer\n".into()),
+        runs: 6,
+        warmups: 1,
+        performance: insights::Performance {
+            microbenchmark: true,
+            min_paired_speedup: Some(1.5),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    benchmark(recipe, dir.path(), &Cancellation::default(), |_| {})?;
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("order"))?,
+        "BA\nAB\nBA\nAB\nBA\nAB\nBA\n"
+    );
+    let saved = Benchmark::load(&dir.path().join("benchmark.json"))?;
+    let d = saved.cases[0].insights(&saved.recipe.performance);
+    assert!((d.ns_per_op.unwrap() - 100.).abs() < 1e-9);
+    assert!((d.paired_speedup_ci95.unwrap()[0] - 2.).abs() < 1e-9);
+    assert!(d.checks[0].passed);
+    assert!(saved.cases[0].stable_output());
+    let mut other = saved.clone();
+    other.recipe.performance.microbenchmark = false;
+    assert!(compare(&saved, &other).is_err());
+    Ok(())
 }

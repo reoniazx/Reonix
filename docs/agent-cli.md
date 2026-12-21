@@ -21,6 +21,82 @@ The PATH change applies to the current shell. If an agent starts a fresh shell, 
 | `reonix agent tools` | Print JSON schemas for all tools |
 | `reonix agent help inspect_code` | Show the arguments for a single tool |
 
+## Agent optimization tools
+
+The CLI and MCP expose the same 25 tools. Use `reonix agent tools` for JSON schemas and
+`reonix agent help TOOL` for individual arguments. Refresh the MCP connection after updating
+the executable. For a persistent user install on macOS with `~/.local/bin` on PATH,
+build with `cargo build --locked --release -p reonix` and install the binary with
+`install -m 755 target/release/reonix ~/.local/bin/reonix`. Repeat after a rebuild.
+MCP clients can use the absolute installed path with `--mcp`. Their working directory
+and PATH may differ from the terminal. Use absolute file paths and recipe directories
+in that case. Examples below assume the Reonix repository root.
+
+### Check the host and measure a workload
+
+```sh
+reonix agent system_capabilities
+reonix agent ownership_analysis '{"file":"crates/reonix-probe/src/lib.rs"}'
+reonix agent microbenchmark '{"recipe":"benchmarks/micro-python.json"}'
+reonix agent run_optimization_workflow '{"recipe":"benchmarks/profile.json","scan":true,"tests":true,"profiles":true}'
+reonix agent check_performance_budget '{"current":"CURRENT_ID","baseline":"BASELINE_ID"}'
+```
+
+The capability check reports dependency paths and platform prerequisites. It cannot guarantee
+event availability or permission to attach to a process. Ownership estimates cover simple
+Rust identifier parameters of free functions in one file. Use `limit` and `offset` to page.
+The microbenchmark driver must emit the paired protocol. See [driver examples](advanced.md).
+
+The workflow takes a trusted recipe object or path. Supply a budget in the recipe or a
+`baseline` run ID or benchmark.json path. Enable `scan` for time and space rankings,
+`tests` for a Lab correctness run before timing, and `profiles` for separate CPU and heap
+runs with cross-referenced hotspots. All three options default to false. A failed test
+stops the workflow. Profile a single implementation separately when measuring paired
+drivers. Read the returned `status` (`passed`, `failed`, `inconclusive` or `tests_failed`).
+A valid JSON verdict is a successful tool invocation even when a budget fails.
+For CI exit codes use `reonix check`. Save the returned `benchmark.run_id`, make a change
+and run the workflow again with that ID as `baseline`. The workflow does not edit source.
+
+### Analyze captures and trusted revisions
+
+The embedded advanced tools require Python 3.9+ on PATH. The
+[capture guide](advanced.md) explains how to instrument Rust and gather trace data.
+
+```sh
+cargo run --locked -p reonix-probe --example observe > target/observe.jsonl
+reonix agent tokio_profile '{"input":"target/observe.jsonl"}'
+reonix agent lock_contention '{"input":"target/observe.jsonl"}'
+reonix agent struct_layout '{"input":"target/observe.jsonl"}'
+reonix agent offcpu_analysis '{"input":"capture.trace"}'
+reonix agent hardware_counters '{"input":"stat.csv"}'
+reonix agent performance_bisect '{"directory":".","good":"GOOD","bad":"BAD","limit_ms":75,"runs":9,"build":["cargo","build","--release"],"command":["./target/release/workload"]}'
+```
+
+Hardware counters accept a saved semicolon export or a trusted `command` argv array on
+Linux with perf. Off-CPU accepts Xcode context-switch XML or a trace directory.
+Bisect runs commands in temporary checkouts with your permissions. Use trusted
+revisions on one first-parent chain with a stable performance threshold.
+Reports include section counts, up to 50 rows per section, and full JSON and HTML paths
+in a new directory under the Lab storage root's `advanced` folder. Keep reports private.
+
+### Manage a sampling session across calls
+
+```sh
+reonix agent start_profiling '{"pid":1234,"seconds":1,"interval":59,"windows":0,"keep":60}'
+reonix agent profiling_status '{"session_id":"SESSION_ID"}'
+reonix agent read_profiling_window '{"session_id":"SESSION_ID"}'
+reonix agent stop_profiling '{"session_id":"SESSION_ID"}'
+```
+
+Replace 1234 with a process you own. Save the returned `session_id` and use the same
+Lab root across calls, including any `REONIX_LAB_PATH` override. The local collector
+continues after disconnect. It samples one window by default. Zero requests continuous
+collection. The interval is the wait in seconds after each sample. Status lists retained
+`windows` as timestamp strings. Pass one as `start_ns` to read that window or omit it
+for the latest. Stop requests allow the current sample to finish. Poll until `stopped`,
+`completed`, `failed` or `interrupted`. Check `error` and collector.log on failure.
+Retention limits windows within one session. Reports persist across sessions.
+
 ## Find functions to review
 
 Run separate scans for time and space so you can see the highest-ranked candidates for each. These commands print tables in the terminal.
@@ -112,3 +188,31 @@ Unavailable measurements are null. `matched_bytes` includes all matching pages. 
 ## Example prompt for an AI agent
 
 > Use the Reonix CLI to scan this project twice, once with --sort time and once with --sort space. Review the top 10 results from each scan. Check issue_count, then use inspect_code to examine the relevant functions. Define n for each finding and check whether each iteration retains or discards data. Summarize the file, line, function, estimated O and S, supporting code evidence, and suggested improvement in a table. Keep estimates separate from measurements and flag anything you could not verify.
+
+## Automated performance checks
+
+From the repository root after `cargo build -p reonix`, run the included Python workload. Each operation here means one input item. The example limits are illustrative.
+
+```sh
+target/debug/reonix agent run_lab '{"action":"benchmark","recipe":"benchmarks/performance.json"}'
+target/debug/reonix check CURRENT
+target/debug/reonix check CURRENT BASELINE
+```
+
+Replace each argument with a saved Lab run ID or the path to its `benchmark.json`. The check reads saved reports and executes no workload. With one argument, configure at least one absolute [performance budget](guide.md#performance-budgets-and-measurement-quality). With two, Reonix also checks elapsed time and optional median RSS changes. The JSON includes every input, check and compared metric across the entire report. The exit status is 0 for passed, 1 for invalid or incompatible input, 2 for any failed budget or confirmed regression, and 3 when no check failed but a comparison is inconclusive. A failed budget takes precedence over uncertainty.
+
+The MCP benchmark response also includes per-case `insights`. Each comparison row includes `verdict`, `threshold_percent` and `change_ci95_percent`. Diagnostic counters have no threshold. The totals `regression_count` and `inconclusive_count` cover all pages.
+
+## Rank functions and track revisions
+
+Run [the profile example](guide.md#optimize-a-workload) and substitute the printed run IDs. CLI and MCP use the same tool names and arguments.
+
+```sh
+reonix agent optimization_opportunities '{"run_id":"CPU_ID","related":"HEAP_ID","limit":10}'
+reonix agent optimization_opportunities '{"run_id":"HEAP_ID","limit":10}'
+reonix agent benchmark_history '{"run_id":"BENCHMARK_ID","limit":10}'
+```
+
+The first capture sets the ranking. Each row includes function bounds, hottest line, up to eight line/weight pairs, percent of recorded weight and static time and space estimates. An optional opposite-mode capture must match workload and input. A related row also requires matching file content fingerprints and function bounds. Missing matches are null. Inspect both rankings to find functions that appear in only one capture.
+
+History lists project benchmarks newest first and compares each compatible report to the reference. Check `skipped` for mismatches, `revision` for Git HEAD at measurement time and `next_offset` for pagination. Uncommitted changes can share a revision. A null revision means Git metadata was unavailable. Microbenchmarks use candidate seconds per operation for history. The complete benchmark records and paired intervals are accessible through `read_lab_run`.

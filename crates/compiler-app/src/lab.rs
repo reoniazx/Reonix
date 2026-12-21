@@ -1,6 +1,8 @@
 //! Reproducible local performance experiments and their persistent results.
 mod artifacts;
 mod benchmark;
+mod insights;
+mod opportunities;
 mod profiles;
 mod python_testing;
 mod testing;
@@ -10,7 +12,9 @@ pub(crate) use artifacts::{
 };
 pub(crate) use benchmark::counters as counter_values;
 pub(crate) use benchmark::{Benchmark, benchmark, compare};
-pub(crate) use profiles::{Capture, DifferentialFrame, capture, differential, location};
+pub(crate) use profiles::{
+    Capture, DifferentialFrame, capture, compatible, differential, location,
+};
 pub(crate) use python_testing::{PythonTests, select_python};
 pub(crate) use testing::{
     RustTests, SourceScope, TestReport, run_tests, select_external_tests, select_rust,
@@ -56,6 +60,7 @@ pub(crate) struct Recipe {
     pub timeout_seconds: u64,
     pub sizes: Vec<u64>,
     pub regression_percent: f64,
+    pub performance: insights::Performance,
     pub binary: Option<PathBuf>,
 }
 
@@ -112,6 +117,7 @@ impl Default for Recipe {
             timeout_seconds: 30,
             sizes: vec![],
             regression_percent: 5.,
+            performance: Default::default(),
             binary: None,
         }
     }
@@ -140,6 +146,7 @@ impl Recipe {
                 && (0.0..=100.0).contains(&recipe.regression_percent),
             "regression_percent must be 0–100"
         );
+        recipe.performance.validate(&recipe.sizes)?;
         ensure!(recipe.sizes.len() <= 32, "Use at most 32 input sizes");
         ensure!(
             recipe.sizes.windows(2).all(|w| w[0] < w[1]) && recipe.sizes.iter().all(|n| *n > 0),

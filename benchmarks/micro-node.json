@@ -1,0 +1,21 @@
+{
+  "name": "Equal pairs \u00b7 Node.js A/B",
+  "directory": ".",
+  "command": [
+    "node",
+    "benchmarks/micro_demo.mjs",
+    "{n}"
+  ],
+  "sizes": [
+    500,
+    1000,
+    2000
+  ],
+  "runs": 12,
+  "warmups": 2,
+  "performance": {
+    "microbenchmark": true,
+    "min_paired_speedup": 1.0,
+    "min_ops_per_second": 1000
+  }
+}

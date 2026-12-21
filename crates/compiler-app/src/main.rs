@@ -25,6 +25,19 @@ use app::{AppSettings, ThemePreference, Workbench};
 
 fn main() {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
+    if arguments.first().is_some_and(|a| a == "advanced") {
+        let result = std::process::Command::new("python3")
+            .args(["-I", "-c", include_str!("../../../scripts/advanced.py")])
+            .args(&arguments[1..])
+            .status();
+        match result {
+            Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+            Err(e) => {
+                eprintln!("Cannot start python3: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     let headless = match arguments.first().map(String::as_str) {
         Some("--mcp") => Some(agent::serve_mcp()),
         None => None,

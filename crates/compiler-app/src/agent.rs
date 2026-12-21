@@ -1,11 +1,12 @@
 //! Headless access to the workbench's analysis and performance engines.
+mod advanced;
 mod cli;
 pub(crate) use cli::dispatch;
 mod mcp;
 mod performance;
 mod static_analysis;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use compiler_core::trace::Cancellation;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -17,7 +18,7 @@ const DEFAULT_LIMIT: usize = 8;
 const MAX_LIMIT: usize = 50;
 const STACK_SIZE: usize = 32 * 1024 * 1024;
 
-pub(crate) const INSTRUCTIONS: &str = "Analyze saved code locally; use static findings as review candidates. For optimization, capture a benchmark or profile, inspect the relevant source, edit it in your workspace, then repeat the same workload and compare run IDs. Results are paginated and raw experiments are shared with Performance Lab. Use heap_sites after run_lab with action heap for allocation paths. run_lab executes trusted local workload commands.";
+pub(crate) const INSTRUCTIONS: &str = "Analyze saved code locally; use static findings as review candidates. For optimization, capture a benchmark or profile, inspect the relevant source, edit it in your workspace, then repeat the same workload and compare run IDs. Results are paginated and raw experiments are shared with Performance Lab. Use optimization_opportunities to rank project functions by measured weight, and benchmark_history for revision comparisons. Use heap_sites after run_lab with action heap for allocation paths. Use system_capabilities first. Lab workflows, hardware counters and bisect can execute commands. Use trusted recipes and revisions only. Stop continuous profiling by session_id.";
 
 /// Configuration can be pasted into clients that accept mcpServers JSON.
 pub(crate) fn mcp_config() -> Result<String> {
@@ -47,7 +48,7 @@ fn tool(
 }
 
 fn tools() -> Vec<Value> {
-    vec![
+    let mut list = vec![
         tool(
             "analyze_project",
             "Scan a saved mixed-language project and rank static optimization review candidates with locations, loop estimates and findings.",
@@ -83,6 +84,13 @@ fn tools() -> Vec<Value> {
             false,
         ),
         tool(
+            "benchmark_history",
+            "Show compatible benchmark results by Git revision, newest first, with changes relative to a saved reference run.",
+            json!({"run_id":{"type":"string"}}),
+            &["run_id"],
+            true,
+        ),
+        tool(
             "list_lab_runs",
             "Find saved GUI and agent Performance Lab results newest first. Optionally filter by exact workload directory.",
             json!({
@@ -95,6 +103,13 @@ fn tools() -> Vec<Value> {
             "read_lab_run",
             "Read a compact saved experiment summary: timing/counters, test status, ranked profile hotspots or artifact paths.",
             json!({"run_id":{"type":"string"}}),
+            &["run_id"],
+            true,
+        ),
+        tool(
+            "optimization_opportunities",
+            "Rank captured project functions by attributed profile weight with source lines and static complexity. Optionally join a compatible opposite CPU/heap capture.",
+            json!({"run_id":{"type":"string"},"related":{"type":"string","description":"Optional opposite-mode run ID for the same workload."}}),
             &["run_id"],
             true,
         ),
@@ -132,7 +147,9 @@ fn tools() -> Vec<Value> {
             &["baseline", "current"],
             true,
         ),
-    ]
+    ];
+    list.extend(advanced::tools());
+    list
 }
 
 fn arguments<T: DeserializeOwned>(value: Value) -> Result<T> {
@@ -150,12 +167,14 @@ fn call(
         "analyze_project" => static_analysis::analyze(arguments(args)?, cancel, cache),
         "inspect_code" => static_analysis::inspect(arguments(args)?, cancel),
         "run_lab" => performance::run(arguments(args)?, cancel),
+        "benchmark_history" => performance::history(arguments(args)?, cancel),
         "list_lab_runs" => performance::list(arguments(args)?),
         "read_lab_run" => performance::read(arguments(args)?),
+        "optimization_opportunities" => performance::opportunities(arguments(args)?),
         "heap_sites" => performance::heap_sites(arguments(args)?),
         "read_lab_artifact" => performance::artifact(arguments(args)?, cancel),
         "compare_lab_runs" => performance::compare(arguments(args)?),
-        _ => bail!("Unknown tool '{name}'"),
+        _ => advanced::call(name, args, cancel),
     };
     ensure!(!cancel.is_cancelled(), "Cancelled");
     result

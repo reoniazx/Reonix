@@ -116,6 +116,13 @@ fn agent_mcp_workflow_shares_compact_lab_reports_with_cli() {
     assert!(compare["changes"][0]["speedup"].is_number());
     let history = client.call("list_lab_runs", json!({"project":project,"limit":1}));
     assert_eq!(history["run_count"], 2);
+    let trend = client.call(
+        "benchmark_history",
+        json!({"run_id":baseline["run_id"],"limit":1}),
+    );
+    assert_eq!(trend["project_benchmarks"], 2);
+    assert_eq!(trend["next_offset"], 1);
+    assert!(trend["runs"][0]["cases"][0]["median_seconds"].is_number());
     assert_eq!(history["next_offset"], 1);
     let saved = client.call("read_lab_run", json!({"run_id":baseline["run_id"]}));
     assert_eq!(saved, baseline);
@@ -270,6 +277,12 @@ fn heap_sites_pages_saved_python_paths_over_mcp() {
         "run_lab",
         json!({"action":"heap","recipe":{"directory":root.path(),"command":["python3",script]}}),
     );
+    let ranking = client.call(
+        "optimization_opportunities",
+        json!({"run_id":run["run_id"]}),
+    );
+    assert_eq!(ranking["opportunities"][0]["primary"]["file"], "buffers.py");
+    assert_eq!(ranking["opportunities"][0]["primary"]["hot_line"], 1);
     let mut args = json!({"run_id":run["run_id"],"query":"BUFFERS.PY","limit":1});
     let page = client.call("heap_sites", args.clone());
     assert_eq!(page["basis"], "python_live");
@@ -283,4 +296,145 @@ fn heap_sites_pages_saved_python_paths_over_mcp() {
     args["sort"] = json!("peak");
     let err = client.request("tools/call", json!({"name":"heap_sites","arguments":args}));
     assert_eq!(err["result"]["isError"], true);
+}
+
+#[test]
+fn performance_check_enforces_all_inputs_and_distinguishes_uncertainty() {
+    let dir = tempfile::tempdir().unwrap();
+    let save = |name: &str, time: f64, runs: usize, limit: f64| {
+        let path = dir.path().join(name);
+        let case = |n, seconds| json!({"size":n,"samples":vec![json!({"elapsed_seconds":seconds,"stdout_hash":"ok","counters":{"IPC":1.0/seconds,"max RSS (bytes)":1048576}});runs]});
+        let report = json!({"version":1,"created":0,"machine":"test","build_seconds":0,
+            "recipe":{"sizes":[10,20],"runs":runs,"performance":{"size_is_operations":true,"max_median_ms":limit}},
+            "cases":[case(10,0.01),case(20,time)]});
+        std::fs::write(&path, report.to_string()).unwrap();
+        path
+    };
+    let run = |paths: &[&Path], code| {
+        let output = Command::new(EXECUTABLE)
+            .arg("check")
+            .args(paths)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let base = save("baseline", 0.02, 10, 100.);
+    let slow = save("slow", 0.04, 10, 100.);
+    let fast = save("fast", 0.01, 10, 100.);
+    let fail = save("fail", 0.02, 10, 15.);
+    let short = save("short", 0.02, 3, 100.);
+    let passing = run(&[&base], 0);
+    assert_eq!(passing["cases"][1]["insights"]["ops_per_second"], 1000.);
+    assert_eq!(passing["cases"][1]["insights"]["ns_per_op"], 1000000.);
+    assert_eq!(run(&[&fail], 2)["status"], "failed");
+    let changed = run(&[&slow, &base], 2);
+    let rows = changed["changes"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|r| r["metric"] == "IPC" && r["verdict"] == "diagnostic")
+    );
+    assert_eq!(rows.iter().filter(|r| r["regression"] == true).count(), 1);
+    assert_eq!(run(&[&fast, &base], 0)["status"], "passed");
+    assert_eq!(run(&[&short, &short], 3)["status"], "inconclusive");
+}
+
+#[test]
+fn embedded_counter_dashboard_handles_missing_events() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("stat"),
+        "100;;branches\n3;;branch-misses\n<not supported>;;cache-misses\n",
+    )
+    .unwrap();
+    let status = Command::new(EXECUTABLE)
+        .current_dir(dir.path())
+        .args(["advanced", "--out", "report", "counters", "--input", "stat"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let report: Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("report/report.json")).unwrap())
+            .unwrap();
+    assert_eq!(report["Rates"][0]["Branch miss %"], 3.0);
+    assert!(report["Rates"][0]["Cache miss %"].is_null());
+    assert!(dir.path().join("report/index.html").is_file());
+}
+
+#[test]
+fn advanced_tools_share_schemas_results_and_guards() {
+    let root = tempfile::tempdir().unwrap();
+    let mut client = Client::start(root.path());
+    client.request("initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}));
+    client.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let schemas = client.request("tools/list", json!({}));
+    let cli = Command::new(EXECUTABLE)
+        .args(["agent", "tools"])
+        .output()
+        .unwrap();
+    let tools: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(tools, schemas["result"]["tools"]);
+    assert_eq!(tools.as_array().unwrap().len(), 25);
+    assert_eq!(
+        client.call("system_capabilities", json!({}))["platform"],
+        std::env::consts::OS
+    );
+    let file = root.path().join("input.rs");
+    std::fs::write(&file,"fn pass(x:Vec<u8>){read(x)}\nfn read(y:Vec<u8>){y.len();}\nfn escape(x:Vec<u8>)->Vec<u8>{x}").unwrap();
+    let rows = client.call("ownership_analysis", json!({"file":file}));
+    assert_eq!(
+        rows["parameters"][0]["classification"],
+        "likely_non_escaping"
+    );
+    assert_eq!(rows["parameters"][2]["classification"], "unknown");
+    let probes = root.path().join("events.jsonl");
+    std::fs::write(&probes,r#"{"name":"task","kind":"task","polls":1,"poll_ns":40,"max_poll_ns":40,"outside_poll_ns":200,"completed":true}
+{"name":"queue","kind":"lock","contended":true,"acquire_ns":100,"held_ns":10}
+{"name":"Demo","kind":"layout","bytes":8,"align":8,"fields":[{"field":"a","bytes":4,"offset":0}]}"#).unwrap();
+    for (name, section) in [
+        ("lock_contention", "Mutex contention"),
+        ("tokio_profile", "Async tasks"),
+        ("struct_layout", "Struct layout"),
+    ] {
+        let response = client.call(name, json!({"input":probes}));
+        assert_eq!(response["counts"][section], 1);
+        assert!(Path::new(response["report"].as_str().unwrap()).exists());
+    }
+    let stat = root.path().join("stat.csv");
+    std::fs::write(&stat, "20;;cycles\n40;;instructions\n").unwrap();
+    let counters = client.call("hardware_counters", json!({"input":stat}));
+    assert_eq!(counters["sections"]["Rates"][0]["IPC"], 2.0);
+    let recipe = json!({"directory":root.path(),"command":["/usr/bin/true"],"warmups":0,"runs":2,"performance":{"max_median_ms":10000}});
+    let result = client.call(
+        "run_optimization_workflow",
+        json!({"recipe":recipe,"tests":true,"scan":true}),
+    );
+    assert_eq!(result["status"], "passed");
+    assert_eq!(result["tests"]["passed"], true);
+    assert_eq!(result["time"]["languages"][0]["functions"], 3);
+    let budget = client.call(
+        "check_performance_budget",
+        json!({"current":result["benchmark"]["run_id"]}),
+    );
+    assert_eq!(budget, result["budget"]);
+    for (name, args) in [
+        ("microbenchmark", json!({"recipe":recipe})),
+        ("start_profiling", json!({"pid":0})),
+        ("stop_profiling", json!({"session_id":"../"})),
+        (
+            "hardware_counters",
+            json!({"input":stat,"command":["false"]}),
+        ),
+        ("system_capabilities", json!({"extra":true})),
+    ] {
+        assert_eq!(
+            client.request("tools/call", json!({"name":name,"arguments":args}))["result"]["isError"],
+            true
+        );
+    }
 }

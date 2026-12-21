@@ -23,7 +23,9 @@ fn card(p: Palette) -> Div {
 }
 
 fn metric_value(label: &str, value: f64) -> String {
-    if label.ends_with("(s)") {
+    if label.ends_with("(s)") && value > 0. && value < 0.0001 {
+        format!("{:.3} ns", value * 1e9)
+    } else if label.ends_with("(s)") {
         format!("{:.3} ms", value * 1000.)
     } else if label.ends_with("(bytes)") {
         crate::profile::bytes(value.max(0.) as u64)
@@ -416,6 +418,27 @@ impl Workbench {
             .items_center()
             .gap_2()
             .child(div().flex_1().min_w_0().child(heading(title)))
+            .when(
+                matches!(self.lab.result, Some(LabResult::Benchmark(_))),
+                |el| {
+                    el.child(
+                        Button::new("lab-copy-summary")
+                            .small()
+                            .ghost()
+                            .label("Copy summary")
+                            .tooltip("Copy all input sizes and budgets as Markdown")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(LabResult::Benchmark(report)) = &this.lab.result {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        report.summary(),
+                                    ));
+                                    this.status = "Benchmark summary copied".into();
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                },
+            )
             .when(pinnable, |el| {
                 el.child(
                     Button::new("lab-pin-baseline")
@@ -471,6 +494,7 @@ impl Workbench {
             return div().child("Empty report").into_any_element();
         };
         let metrics = case.metrics();
+        let data = case.insights(&report.recipe.performance);
         let comparison = match self.lab.baseline.as_ref() {
             Some(LabResult::Benchmark(before)) => Some(lab::compare(before, report)),
             _ => None,
@@ -501,10 +525,27 @@ impl Workbench {
             .when(report.cases.len() > 1, |el| {
                 el.child(div().flex().flex_wrap().gap_1().children(
                     report.cases.iter().enumerate().map(|(i, c)| {
+                        let failed = c
+                            .insights(&report.recipe.performance)
+                            .checks
+                            .iter()
+                            .any(|v| !v.passed);
+                        let mut label = c.size.map_or("Default".into(), |n| format!("n = {n}"));
+                        if failed {
+                            label.push_str(" · Budget failed");
+                        }
+                        if let Some(Ok(rows)) = &comparison {
+                            let mut relevant = rows.iter().filter(|r| r.size == c.size);
+                            if relevant.clone().any(|r| r.regression) {
+                                label.push_str(" · Regression");
+                            } else if relevant.any(|r| r.verdict == "inconclusive") {
+                                label.push_str(" · Inconclusive");
+                            }
+                        }
                         Button::new(("lab-case", i))
                             .small()
                             .outline()
-                            .label(c.size.map_or("Default".into(), |n| format!("n = {n}")))
+                            .label(label)
                             .when(index == i, |b| b.text_color(p.accent))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.lab.case_index = i;
@@ -527,6 +568,38 @@ impl Workbench {
                         .child("Stdout varied across runs"),
                 )
             });
+        if !data.checks.is_empty() {
+            let failed = data.checks.iter().filter(|c| !c.passed).count();
+            let title = if failed == 0 {
+                "Budgets · all passed".into()
+            } else {
+                format!("Budgets · {failed} failed")
+            };
+            body = body.child(
+                card(p)
+                    .id("lab-budgets")
+                    .test_support()
+                    .child(heading(title))
+                    .children(data.checks.iter().map(|c| {
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                mono(if c.passed { "Pass" } else { "Fail" })
+                                    .text_color(if c.passed { p.success } else { p.error }),
+                            )
+                            .child(c.metric)
+                            .child(mono(
+                                c.value.map_or("Unavailable".into(), |v| format!("{v:.3}")),
+                            ))
+                            .child(hint(
+                                format!("{} {}", if c.minimum { "min" } else { "max" }, c.limit),
+                                p,
+                            ))
+                    })),
+            );
+        }
         if let Some(stats) = metrics.get("elapsed (s)") {
             let peak = case
                 .samples
@@ -536,7 +609,11 @@ impl Workbench {
                 .max(f64::EPSILON);
             body = body.child(
                 card(p)
-                    .child(heading("Process launch elapsed"))
+                    .child(heading(if report.recipe.performance.microbenchmark {
+                        "In-process · candidate per operation"
+                    } else {
+                        "Process launch elapsed"
+                    }))
                     .child(
                         div().flex().flex_wrap().gap_4().children(
                             [
@@ -556,20 +633,84 @@ impl Workbench {
                             }),
                         ),
                     )
+                    .when_some(data.paired_speedup, |el, speed| {
+                        el.child(mono(format!(
+                            "Baseline {:.3} ns/op · paired speedup {speed:.3}× · {}",
+                            data.baseline_ns_per_op.unwrap_or_default(),
+                            data.paired_speedup_ci95
+                                .map_or("Need 6 pairs for interval".into(), |[a, b]| format!(
+                                    "95% interval {a:.3}–{b:.3}×"
+                                ))
+                        )))
+                        .child(hint(
+                            "Process counters include both variants and calibration",
+                            p,
+                        ))
+                    })
+                    .when_some(
+                        data.ops_per_second.zip(data.ns_per_op),
+                        |el, (rate, cost)| {
+                            el.child(mono(format!("{rate:.2} ops/s · {cost:.3} ns/op")))
+                        },
+                    )
+                    .child(hint(
+                        data.median_ci95_ms.map_or(
+                            "Median interval requires at least 6 launches".into(),
+                            |[a, b]| {
+                                if report.recipe.performance.microbenchmark {
+                                    format!(
+                                        "95% median interval · {:.3}–{:.3} ns",
+                                        a * 1e6,
+                                        b * 1e6
+                                    )
+                                } else {
+                                    format!("95% median interval · {a:.3}–{b:.3} ms")
+                                }
+                            },
+                        ),
+                        p,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_3()
+                            .when_some(data.cv_percent, |el, cv| {
+                                el.child(hint(format!("CV {cv:.2}%"), p))
+                            })
+                            .when_some(data.drift_percent, |el, d| {
+                                el.child(hint(format!("Second half {d:+.1}%"), p))
+                            })
+                            .when_some(data.peak_rss_mib, |el, rss| {
+                                el.child(hint(format!("Peak RSS {rss:.2} MiB"), p))
+                            })
+                            .when(!data.outlier_runs.is_empty(), |el| {
+                                el.child(div().text_color(p.warning).child(format!(
+                                    "{} outliers included",
+                                    data.outlier_runs.len()
+                                )))
+                            }),
+                    )
                     .child(div().h(px(90.)).flex().items_end().gap_px().children(
                         case.samples.iter().enumerate().map(|(i, sample)| {
                             let elapsed = sample.elapsed_seconds;
+                            let outlier = data.outlier_runs.binary_search(&(i + 1)).is_ok();
                             div()
                                 .id(("lab-sample", i))
                                 .flex_1()
                                 .min_w(px(1.))
                                 .h(relative((sample.elapsed_seconds / peak) as f32))
-                                .bg(p.accent.alpha(0.75))
+                                .bg(if outlier {
+                                    p.warning
+                                } else {
+                                    p.accent.alpha(0.75)
+                                })
                                 .tooltip(move |window, cx| {
                                     Tooltip::new(format!(
-                                        "Run {} · {:.3} ms",
+                                        "Run {} · {}{}",
                                         i + 1,
-                                        elapsed * 1000.
+                                        metric_value("elapsed (s)", elapsed),
+                                        if outlier { " · Outlier" } else { "" }
                                     ))
                                     .build(window, cx)
                                 })
@@ -596,19 +737,43 @@ impl Workbench {
             match comparison {
                 Ok(rows) => {
                     let mut result = card(p).child(heading("Baseline comparison"));
-                    for row in rows.iter().filter(|row| row.size == case.size) {
-                        let color = if row.regression {
-                            p.error
-                        } else if (row.metric == "IPC" && row.change_percent > 0.)
-                            || (row.metric != "IPC" && row.change_percent < 0.)
-                        {
-                            p.success
-                        } else {
-                            p.muted
+                    let mut visible: Vec<_> =
+                        rows.iter().filter(|row| row.size == case.size).collect();
+                    visible.sort_by_key(|row| {
+                        (row.metric != "elapsed (s)", row.threshold_percent.is_none())
+                    });
+                    for row in visible {
+                        let color = match row.verdict {
+                            "regression" => p.error,
+                            "improved" => p.success,
+                            "inconclusive" => p.warning,
+                            _ => p.muted,
                         };
+                        if let Some(threshold) = row.threshold_percent {
+                            let interval = row
+                                .change_ci95_percent
+                                .map_or("Need at least 7 launches per run".into(), |[a, b]| {
+                                    format!("95% interval {a:+.1}% to {b:+.1}%")
+                                });
+                            result = result.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .child(div().text_color(color).child(row.verdict))
+                                    .child(hint(
+                                        format!(
+                                            "{} · limit +{threshold}% · {interval}",
+                                            row.metric
+                                        ),
+                                        p,
+                                    )),
+                            );
+                        }
                         result = result.child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .gap_2()
                                 .border_b_1()
@@ -626,10 +791,7 @@ impl Workbench {
                         );
                     }
                     body = body.child(result.child(hint(
-                        format!(
-                            "Regression threshold · {:.1}%",
-                            report.recipe.regression_percent
-                        ),
+                        "Only metrics with a limit affect the verdict. Other counters are diagnostic.",
                         p,
                     )));
                 }
@@ -708,6 +870,65 @@ impl Workbench {
                             }),
                         )),
                 );
+        if !capture.opportunities.is_empty() {
+            let covered: f64 = capture.opportunities.iter().map(|o| o.percent).sum();
+            let mut list = card(p)
+                .child(heading("Optimization opportunities"))
+                .child(hint(
+                    format!(
+                        "{covered:.1}% mapped · nearest project frame · static estimates · top 12"
+                    ),
+                    p,
+                ));
+            for (i, row) in capture.opportunities.iter().take(12).enumerate() {
+                let mut lines = div().flex().flex_wrap().gap_1();
+                for (j, &(line, weight)) in row.lines.iter().take(8).enumerate() {
+                    let path = capture.recipe.directory.join(&row.file);
+                    let share = weight as f64 / graph.frames[0].weight.max(1) as f64 * 100.;
+                    let heat = (weight as f32 / row.weight.max(1) as f32).clamp(0., 1.);
+                    lines = lines.child(
+                        div()
+                            .bg(p.accent.alpha(0.05 + 0.22 * heat))
+                            .rounded_sm()
+                            .child(
+                                Button::new(("opportunity-source", i * 8 + j))
+                                    .xsmall()
+                                    .ghost()
+                                    .label(format!("L{line} · {share:.1}%"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_at(path.clone(), Some(line), window, cx)
+                                    })),
+                            ),
+                    );
+                }
+                list = list.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .py_1()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(mono(format!("{:.1}%", row.percent)).text_color(p.accent))
+                                .child(div().flex_1().min_w_0().truncate().child(format!(
+                                    "{} · {}",
+                                    row.function,
+                                    row.file.display()
+                                )))
+                                .child(mono(format!(
+                                    "{} · {}",
+                                    row.time,
+                                    row.space.as_deref().unwrap_or("—")
+                                ))),
+                        )
+                        .child(lines),
+                );
+            }
+            body = body.child(list);
+        }
         if mode == crate::profile::Mode::Heap && graph.frames[0].weight > 0 {
             body = body.child(card(p).child(self.allocation_table(
                 report,

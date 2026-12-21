@@ -8,9 +8,11 @@ const HELP: &str = "Reonix — local code analysis
   reonix agent tools              Print all tool schemas as JSON
   reonix agent <tool> [JSON|-]    Pass a JSON object or read it from stdin (-)
   reonix agent help <tool>        Show a tool's arguments
+  reonix check CURRENT [BASELINE]  Check saved benchmark IDs or JSON paths
+  reonix advanced --help          Counters, sampled waits, probes and Git bisect
   reonix --mcp                    Serve tools over stdio
 
-Tools (run_lab executes trusted local commands):";
+Tools (Lab, workflow, counters and bisect can execute local commands):";
 
 const ANALYZE: &str = "Usage: reonix [agent] analyze [PATH] [OPTIONS]
   PATH                 Project directory (default .)
@@ -40,6 +42,9 @@ fn help(topic: Option<&str>) -> Result<()> {
             }
             println!("\n{ANALYZE}");
         }
+        Some("check") => println!(
+            "reonix check CURRENT [BASELINE] · JSON output · exit 0 pass, 1 error, 2 failed, 3 inconclusive"
+        ),
         Some("analyze") => println!("{ANALYZE}"),
         Some("tools") => println!("reonix agent tools   Print tool schemas as JSON"),
         Some(name) => {
@@ -65,6 +70,19 @@ pub(crate) fn dispatch(mut args: Vec<String>) -> Result<()> {
             help(Some(name))
         }
         Some("analyze") => analyze(args.into_iter().skip(1), agent),
+        Some("check") if !agent => {
+            ensure!(
+                (2..=3).contains(&args.len()),
+                "Usage: reonix check CURRENT [BASELINE]"
+            );
+            let (result, code) =
+                super::performance::check(&args[1], args.get(2).map(String::as_str))?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
         _ if agent => super::run_cli(args),
         Some(name) => bail!("Unknown command '{name}'. Try reonix help"),
     }
@@ -129,7 +147,12 @@ fn analyze(mut args: impl Iterator<Item = String>, mut json_output: bool) -> Res
             row["name"].as_str().unwrap()
         );
         if let Some(op) = site["operation"].as_str() {
-            println!("  L{}  {op} (space candidate)", site["line"]);
+            println!(
+                "  L{}  {op} · {} · cumulative items {}",
+                site["line"],
+                site["basis"].as_str().unwrap_or("unknown"),
+                site["cumulative_items"].as_str().unwrap_or("Unknown")
+            );
         }
     }
     if let Some(next) = result["next_offset"].as_u64() {

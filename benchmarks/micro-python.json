@@ -1,0 +1,9 @@
+{
+  "name": "Equal pairs · Python A/B",
+  "directory": ".",
+  "command": ["python3", "-B", "benchmarks/micro.py", "{n}"],
+  "sizes": [500, 1000],
+  "runs": 12,
+  "warmups": 2,
+  "performance": {"microbenchmark": true, "min_paired_speedup": 1.0, "min_ops_per_second": 1000}
+}
