@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 398" role="img" aria-labelledby="title desc">
+<title id="title">Trailhead CPU workloads measured with Reonix</title>
+<desc id="desc">Dots show median time saved and lines show 95% confidence intervals. RVO saved 41.64 percent. NavMesh crosses zero.</desc>
+<rect width="920" height="398" rx="18" fill="#101924"/>
+<g font-family="system-ui, sans-serif" fill="#edf4fa">
+<text x="30" y="42" font-size="24" font-weight="700">Time saved per batch</text>
+<text x="890" y="41" text-anchor="end" font-size="16" fill="#b4c9da">Trailhead  /  Rust + Bevy  /  Apple M1 Pro</text>
+<path d="M224 88v228" stroke="#28384a"/><text x="224" y="79" fill="#b4c9da" text-anchor="middle" font-size="15">-10%</text>
+<path d="M314 88v228" stroke="#92a3b3"/><text x="314" y="79" fill="#b4c9da" text-anchor="middle" font-size="15">0%</text>
+<path d="M404 88v228" stroke="#28384a"/><text x="404" y="79" fill="#b4c9da" text-anchor="middle" font-size="15">10%</text>
+<path d="M494 88v228" stroke="#28384a"/><text x="494" y="79" fill="#b4c9da" text-anchor="middle" font-size="15">20%</text>
+<path d="M584 88v228" stroke="#28384a"/><text x="584" y="79" fill="#b4c9da" text-anchor="middle" font-size="15">30%</text>
+<path d="M674 88v228" stroke="#28384a"/><text x="674" y="79" fill="#b4c9da" text-anchor="middle" font-size="15">40%</text>
+<path d="M764 88v228" stroke="#28384a"/><text x="764" y="79" fill="#b4c9da" text-anchor="middle" font-size="15">50%</text>
+<text x="30" y="111" font-size="18">RVO</text><path stroke="#5be4c1" stroke-width="3" d="M677.3 105H720.8"/><circle cx="688.8" cy="105" r="6" fill="#5be4c1"/><text x="890" y="111" text-anchor="end" font-size="18" font-weight="600" fill="#5be4c1">41.64%</text>
+<text x="30" y="150" font-size="18">Flow field</text><path stroke="#5be4c1" stroke-width="3" d="M630.0 144H704.0"/><circle cx="671.7" cy="144" r="6" fill="#5be4c1"/><text x="890" y="150" text-anchor="end" font-size="18" font-weight="600" fill="#5be4c1">39.74%</text>
+<text x="30" y="189" font-size="18">Octree</text><path stroke="#5be4c1" stroke-width="3" d="M526.4 183H593.9"/><circle cx="552.4" cy="183" r="6" fill="#5be4c1"/><text x="890" y="189" text-anchor="end" font-size="18" font-weight="600" fill="#5be4c1">26.49%</text>
+<text x="30" y="228" font-size="18">Boids</text><path stroke="#fac578" stroke-width="3" d="M357.3 222H458.6"/><circle cx="428.2" cy="222" r="6" fill="#fac578"/><text x="890" y="228" text-anchor="end" font-size="18" font-weight="600" fill="#fac578">12.69%</text>
+<text x="30" y="267" font-size="18">A* simulation</text><path stroke="#5be4c1" stroke-width="3" d="M386.4 261H444.7"/><circle cx="418.6" cy="261" r="6" fill="#5be4c1"/><text x="890" y="267" text-anchor="end" font-size="18" font-weight="600" fill="#5be4c1">11.62%</text>
+<text x="30" y="306" font-size="18">NavMesh</text><path stroke="#fac578" stroke-width="3" d="M245.1 300H390.4"/><circle cx="323.0" cy="300" r="6" fill="#fac578"/><text x="890" y="306" text-anchor="end" font-size="18" font-weight="600" fill="#fac578">1.00%</text>
+<path d="M30 334H890" stroke="#354659"/>
+<text x="30" y="370" font-size="16" fill="#b4c9da">Median reduction with 95% intervals</text>
+<text x="890" y="370" text-anchor="end" font-size="16"><tspan fill="#5be4c1">Improved</tspan><tspan dx="24" fill="#fac578">Within limit or inconclusive</tspan></text>
+</g></svg>
