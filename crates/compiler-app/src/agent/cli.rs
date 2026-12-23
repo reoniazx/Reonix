@@ -26,8 +26,8 @@ Examples:
   reonix analyze . --sort space --limit 10
   reonix agent analyze src --sort time --query parse
 
-O estimates loops and selected calls. S assumes inserted items are retained
-and collection materializations contain n items. Neither measures runtime or peak memory.";
+O estimates loops and selected calls. S estimates stored items at one site.
+Rust estimates flag likely temporary collections and possible buffer reuse. Neither measures runtime or peak memory.";
 
 fn help(topic: Option<&str>) -> Result<()> {
     match topic {
@@ -146,6 +146,15 @@ fn analyze(mut args: impl Iterator<Item = String>, mut json_output: bool) -> Res
             line,
             row["name"].as_str().unwrap()
         );
+        if let Some(findings) = row["findings"].as_array() {
+            for f in findings {
+                println!(
+                    "  L{}  {}",
+                    f["line"],
+                    f["reason"].as_str().unwrap_or_default()
+                );
+            }
+        }
         if let Some(op) = site["operation"].as_str() {
             println!(
                 "  L{}  {op} · {} · cumulative items {}",

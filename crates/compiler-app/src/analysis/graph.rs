@@ -89,7 +89,7 @@ impl FileGraph {
             }
         }
     }
-    fn rust_module(&self, file: &Path, parts: &[String]) -> Option<PathBuf> {
+    pub(super) fn rust_module(&self, file: &Path, parts: &[String]) -> Option<PathBuf> {
         let dir = file.parent()?;
         let mut base = dir
             .ancestors()
@@ -121,6 +121,19 @@ impl FileGraph {
                 }
             }
             _ => {}
+        }
+        if rest.is_empty() {
+            if parts == ["self"] {
+                return Some(file.into());
+            }
+            return [
+                base.join("lib.rs"),
+                base.join("main.rs"),
+                base.join("mod.rs"),
+                base.with_extension("rs"),
+            ]
+            .into_iter()
+            .find(|p| self.files.contains_key(p));
         }
         let mut found = None;
         for part in rest {

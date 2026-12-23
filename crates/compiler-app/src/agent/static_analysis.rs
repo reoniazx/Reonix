@@ -32,12 +32,21 @@ fn alerts(scope: &analysis::Scope) -> usize {
 
 fn findings(scope: &analysis::Scope, query: &str, offset: usize, limit: usize) -> Vec<Value> {
     let mut findings: Vec<_> = scope.findings.iter().filter(|f| f.attention).collect();
+    let order = scope.complexity();
     findings.sort_by_cached_key(|f| {
         let matches_query = query.is_empty() || f.label.to_lowercase().contains(query);
         let operation = f.label.contains("allocation")
             || f.label.contains("hidden iteration")
+            || f.label.contains("source size ")
             || f.label.contains("recursion");
-        (!matches_query, !operation)
+        let dominant = scope.time_rank().is_some()
+            && Some(f.line) == scope.time_line
+            && f.label.starts_with(&order);
+        (
+            !matches_query,
+            !(dominant || f.label.starts_with("Unknown")),
+            !operation,
+        )
     });
     findings
         .into_iter()
@@ -50,22 +59,31 @@ fn findings(scope: &analysis::Scope, query: &str, offset: usize, limit: usize) -
 fn space(scope: &analysis::Scope) -> Value {
     scope.space_site().map_or(
         Value::Null,
-        |(order, line, operation)| json!({"order":order,"line":line,"operation":operation,"basis":scope.space_basis(),"cumulative_items":scope.space_traffic()}),
+        |(order, line, operation)| json!({"order":order,"peak_items":order,"retained_items":scope.retained_items(),"allocation_count":"unknown","line":line,"operation":operation,"basis":scope.space_basis(),"cumulative_items":scope.space_traffic()}),
     )
+}
+
+// Qualify the loop model separately from runtime benchmark confidence.
+fn time_confidence(scope: &analysis::Scope) -> &'static str {
+    match scope.time_rank() {
+        None => "unknown",
+        Some(_) if scope.time_line.is_none() => "no_modeled_work",
+        Some(_) => "heuristic",
+    }
 }
 
 fn scope_row(scope: &analysis::Scope, query: &str) -> Value {
     json!({
         "name":clip(&scope.name, 200), "lines":[scope.start, scope.end],
-        "loop_o":scope.complexity(),"time_line":scope.time_rank().and(scope.time_line),"space":space(scope), "loops":scope.loops, "depth":scope.depth,
-        "review_count":alerts(scope), "findings":findings(scope, query, 0, 2)
+        "loop_o":scope.complexity(),"time_confidence":time_confidence(scope),"time_line":scope.time_rank().and(scope.time_line),"space":space(scope), "loops":scope.loops, "depth":scope.depth,
+        "review_count":alerts(scope), "findings":findings(scope, query, 0, 8)
     })
 }
 
 fn detail(scope: &analysis::Scope) -> Value {
     json!({
         "name":clip(&scope.name, 200), "lines":[scope.start, scope.end],
-        "loop_o":scope.complexity(),"time_line":scope.time_rank().and(scope.time_line),"space":space(scope), "loops":scope.loops,"depth":scope.depth,
+        "loop_o":scope.complexity(),"time_confidence":time_confidence(scope),"time_line":scope.time_rank().and(scope.time_line),"space":space(scope), "loops":scope.loops,"depth":scope.depth,
         "branches":scope.branches, "bindings":scope.bindings, "mutable":scope.mutable,
         "operations":scope.operations, "call_count":scope.calls,
         "callees":scope.callees.iter().take(12).map(|name| clip(name, 120)).collect::<Vec<_>>(),
@@ -137,7 +155,7 @@ pub(super) fn analyze(
         "candidate_count":candidates.len(), "candidates":rows,"next_offset":next,
         "issue_count":report.issues.len(),"issues":report.issues.iter().take(3).map(|e|clip(e, 300)).collect::<Vec<_>>(),
         "sort":sort,
-        "note":"Static estimates only. O models loops and selected calls. S estimates retained items at one site. Rust loop-local collections may be temporary. Cumulative items describe traffic at that site. Unknown sizes are unranked, null means no modeled site. Verify lifetimes and peak memory with a profile."
+        "note":"Static estimates only. O models loops and selected calls. S estimates peak items at a modeled site. Rust collections may be temporary or reuse capacity. Resolved calls assume shared input scale. Cumulative items describe traffic at that site. Unknown sizes are unranked, null means no modeled site. Verify lifetimes and peak memory with a profile."
     }))
 }
 

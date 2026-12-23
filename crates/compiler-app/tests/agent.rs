@@ -438,3 +438,73 @@ fn advanced_tools_share_schemas_results_and_guards() {
         );
     }
 }
+
+#[test]
+fn rust_analysis_explains_the_dominant_call_and_buffer_reuse() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("sim.rs"),
+        "
+fn avoid(peers: &[u8]) { for _ in -10..=10 { for _ in peers {} } }
+fn step(buf: &mut Vec<u8>, xs: &[u8]) {
+    buf.clear();
+    buf.extend(xs.iter().copied());
+    for _ in xs { avoid(buf); }
+}
+",
+    )
+    .unwrap();
+    let out = Command::new(EXECUTABLE)
+        .current_dir(dir.path())
+        .args(["agent", "analyze", "--query", "step"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let row = &result["candidates"][0];
+    assert_eq!(row["loop_o"], "O(n²)");
+    assert_eq!(row["time_confidence"], "heuristic");
+    assert_eq!(row["time_line"], 6);
+    assert_eq!(row["space"]["order"], "S(n)");
+    assert_eq!(row["space"]["basis"], "possible_buffer_reuse");
+    assert!(
+        row["findings"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("call avoid")
+    );
+}
+
+#[test]
+fn phase_one_evidence_keeps_original_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("work.rs"),
+        "fn regions(n:usize){\nlet a=vec![0;n];\nlet b=a;\nb.len();\nwhile check(){}\n}",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(EXECUTABLE)
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let json = run(&["agent", "analyze"]);
+    let result: Value = serde_json::from_slice(&json.stdout).unwrap();
+    let row = &result["candidates"][0];
+    assert_eq!(row["loop_o"], "Unknown");
+    assert_eq!(row["space"]["order"], "S(n)");
+    assert_eq!(row["space"]["peak_items"], "S(n)");
+    assert_eq!(row["space"]["retained_items"], "S(1)");
+    assert_eq!(row["space"]["operation"], "vec!");
+    assert_eq!(row["space"]["line"], 2);
+    assert_eq!(row["space"]["cumulative_items"], "O(n)");
+    assert_eq!(row["findings"][0]["line"], 5);
+    let cli = run(&["analyze"]);
+    let report = String::from_utf8_lossy(&cli.stdout);
+    assert!(
+        report.contains("L2") && report.contains("standard vec!") && report.contains("progress"),
+        "{report}"
+    );
+}

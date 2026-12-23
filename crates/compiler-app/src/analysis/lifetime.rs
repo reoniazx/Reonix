@@ -9,6 +9,7 @@ struct Uses<'s> {
     capture: bool,
     names: HashSet<String>,
     possible_moves: HashSet<String>,
+    moves: Vec<(String, String)>,
     bindings: Vec<(usize, String)>,
 }
 
@@ -53,13 +54,25 @@ impl<'a> Visit<'a> for Uses<'_> {
             && binding.by_ref.is_none()
             && binding.subpat.is_none()
             && let Some(init) = &local.init
-            && let Expr::MethodCall(call) = &*init.expr
-            && (call.method == "collect" || call.method == "to_vec")
         {
-            self.bindings.push((
-                call.method.span().byte_range().start,
-                binding.ident.to_string(),
-            ));
+            let id = binding.ident.to_string();
+            match &*init.expr {
+                Expr::MethodCall(c) if c.method == "collect" || c.method == "to_vec" => {
+                    self.bindings.push((c.method.span().byte_range().start, id))
+                }
+                Expr::Macro(m) if m.mac.path.is_ident("vec") => {
+                    self.bindings.push((m.span().byte_range().start, id))
+                }
+                Expr::Path(p)
+                    if !self.capture
+                        && let Some(from) = p.path.get_ident() =>
+                {
+                    self.moves.push((from.to_string(), id));
+                    self.visit_pat(&local.pat);
+                    return;
+                }
+                _ => {}
+            }
         }
         visit::visit_local(self, local);
     }
@@ -122,9 +135,15 @@ fn inspect<'s>(block: &syn::Block, safe: &'s Summaries) -> Uses<'s> {
         capture: false,
         names: HashSet::new(),
         possible_moves: HashSet::new(),
+        moves: vec![],
         bindings: vec![],
     };
     uses.visit_block(block);
+    for (from, to) in uses.moves.iter().rev() {
+        if uses.possible_moves.contains(to) {
+            uses.possible_moves.insert(from.clone());
+        }
+    }
     uses
 }
 
@@ -297,4 +316,66 @@ fn chunk_totals_do_not_multiply_but_cartesian_loops_do() {
     assert_eq!(rows[0].complexity(), "O(n)");
     assert_eq!(rows[1].space_rank(), Some((2, 0)));
     assert_eq!(rows[2].space_rank(), Some((2, 0)));
+}
+
+// Trace simple moves backwards within a block. Aliasing through arbitrary
+// calls or destructuring stays unclassified.
+#[derive(Default)]
+struct Escapes {
+    names: std::collections::HashMap<String, &'static str>,
+    sites: std::collections::HashMap<usize, &'static str>,
+}
+impl Escapes {
+    fn record(&mut self, e: &Expr, reason: &'static str) {
+        match e {
+            Expr::Path(p) if let Some(id) = p.path.get_ident() => {
+                self.names.insert(id.to_string(), reason);
+            }
+            Expr::Macro(m) => {
+                self.sites.insert(m.span().byte_range().start, reason);
+            }
+            Expr::MethodCall(c) => {
+                self.sites
+                    .insert(c.method.span().byte_range().start, reason);
+            }
+            _ => {}
+        }
+    }
+}
+impl<'a> Visit<'a> for Escapes {
+    fn visit_expr_return(&mut self, r: &'a syn::ExprReturn) {
+        if let Some(e) = &r.expr {
+            self.record(e, "returned");
+        }
+        visit::visit_expr_return(self, r);
+    }
+    fn visit_expr_assign(&mut self, a: &'a syn::ExprAssign) {
+        if matches!(&*a.left, Expr::Field(_)) {
+            self.record(&a.right, "stored in field");
+        }
+        visit::visit_expr_assign(self, a);
+    }
+    fn visit_block(&mut self, b: &'a syn::Block) {
+        for stmt in b.stmts.iter().rev() {
+            if let syn::Stmt::Local(l) = stmt
+                && let Some(init) = &l.init
+                && let syn::Pat::Ident(p) = (match &l.pat {
+                    syn::Pat::Type(t) => &*t.pat,
+                    p => p,
+                })
+                && let Some(reason) = self.names.remove(&p.ident.to_string())
+            {
+                self.record(&init.expr, reason);
+            }
+            self.visit_stmt(stmt);
+        }
+    }
+}
+pub(super) fn destinations(block: &syn::Block) -> std::collections::HashMap<usize, &'static str> {
+    let mut dest = Escapes::default();
+    if let Some(syn::Stmt::Expr(e, None)) = block.stmts.last() {
+        dest.record(e, "returned");
+    }
+    dest.visit_block(block);
+    dest.sites
 }

@@ -147,8 +147,21 @@ echo '{"root":".","sort":"time","limit":5}' | reonix agent analyze_project -
 ### Interpret O and S estimates
 
 - **Time complexity (O)** comes from loop bounds and selected library calls. Define what n represents. For example, if an outer loop visits each block and an inner loop visits each instruction in that block once, the total iteration count equals the number of instructions. The scanner may report O(n²) because it treats both loop bounds as growing with n.
-- **Space complexity (S)** describes the largest recognized storage operation in a scope, including output storage. The model assumes each insertion retains an item and operations such as Rust's `collect` produce n items. Discarding a buffer each iteration or overwriting an existing key can reduce actual peak memory.
+- **Space complexity (S)** describes the largest recognized storage operation in a scope, including output storage. By default each insertion retains an item and a collection has n items. Recognized fixed Rust sources use a constant bound. Discarding a buffer each iteration or overwriting an existing key can reduce actual peak memory.
 - **Unknown** means the analyzer could not estimate the bound. A dash in the table or `"space": null` in JSON means the analyzer found no recognized storage operation. Neither result establishes constant space usage.
+
+### Rust estimates in project scans
+
+The Rust analyzer reads syntax without executing project code. Estimates use one input scale n, including when a caller and callee both process proportional amounts of data. Look at the line and reason in CLI output, Agent `findings` or the code inspector. The project summary shows up to eight findings per row. Use `--query` to prioritize a matching reason or inspect a line range for local evidence.
+
+- **Loops** recognize simple monotone counters, leading exit guards and destructive drains. These estimates assume positive geometric inputs, stable bounds, finite sources and no overflow. A possible queue refill, conditional update or pointer walk can leave the bound unknown. Constant integer expressions and fixed arrays preserve factors such as 21 × n² before reducing to O(n²).
+- **Collections** use syntactic receiver hints from annotations and constructors. The model assumes standard implementations and unit element costs. Vec and VecDeque growth uses amortized cost. BinaryHeap push uses the amortized bound for arbitrary insertion order. HashMap and HashSet assume uniform hashing. Findings show average, amortized and worst cases for supported operations.
+- **Iterators** charge a recognized lazy chain at consumption. For example, `xs.iter().filter(pred).take(2).collect::<Vec<_>>()` can inspect n items while storing at most two. The model follows simple immutable bindings, zip, chain and inline flat_map closures. Unknown sources, escaping iterators and callbacks passed by name can hide work. The standard `vec![value; n]` model assumes constant cost per clone. Arbitrary macros remain opaque.
+- **Calls** follow explicit module paths, grouped imports, aliases and methods with recognizable receiver or trait names. Multiple matching implementations and recursive chains stay unknown. This is a partial syntax model. Glob imports, conditional compilation, dynamic dispatch, generics and external calls can leave edges missing. Selected source regions use local estimates only.
+
+The JSON field `time_confidence` qualifies `loop_o`. A value of `heuristic` means the scanner modeled work, `unknown` indicates an unresolved bound, and `no_modeled_work` means the default O(1) lacks a modeled work site. These labels carry no statistical probability.
+
+For `buf.clear()` followed by `buf.extend(xs.iter().copied())`, `space.basis` can be `possible_buffer_reuse`. Independent literal or iterator bindings can occur between these statements. With n refills of n elements each, `space.order` and `space.peak_items` can be S(n) while `space.cumulative_items` reaches O(n²). The model tracks simple moves, returns and field stores. `space.retained_items` gives the largest modeled retained order, including output, with S(1) for temporary-only storage. Unknown sites can coexist with ranked ones. These estimates describe item counts per site. Capacity and allocator behavior require profiling, so `space.allocation_count` remains `unknown`.
 
 ## Verify findings with Performance Lab
 

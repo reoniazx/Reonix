@@ -1,7 +1,14 @@
 //! Static inventory. No Cargo commands, build scripts or project code run here.
+mod bounds;
+mod collections;
+mod direct;
 pub mod graph;
 mod growth;
+mod iteration;
 mod lifetime;
+mod macros;
+#[cfg(test)]
+mod phase_one;
 use growth::Growth;
 pub(crate) use lifetime::summaries as ownership_summaries;
 use rayon::prelude::*;
@@ -45,6 +52,7 @@ pub struct Report {
 
 #[derive(Clone, Default)]
 pub struct Scope {
+    direct: direct::Calls,
     rust_paths: Vec<Vec<String>>,
     pub language: &'static str,
     pub module: bool,
@@ -65,6 +73,8 @@ pub struct Scope {
     pub findings: Vec<Finding>,
     pub time_line: Option<usize>,
     local_space: bool,
+    reused_space: bool,
+    retained: Option<Growth>,
     traffic: Option<Growth>,
     space: Option<(Option<Growth>, usize, String)>,
     growth: Growth,
@@ -94,7 +104,7 @@ impl Scope {
         (!self.unknown).then_some((self.growth.0, self.growth.1))
     }
 
-    // Model retained items, not allocation traffic. A copy of unknown size
+    // Track peak items separately from cumulative item traffic. A copy of unknown size
     // stays unranked. Keep the dominant known site for source navigation.
     fn record_space(&mut self, name: &str, work: Option<Growth>, line: usize) {
         self.record_storage(name, work, line, false);
@@ -103,6 +113,7 @@ impl Scope {
         let traffic = match name {
             "push"
             | "append"
+            | "push_front"
             | "push_back"
             | "insert"
             | "list_comprehension"
@@ -127,18 +138,47 @@ impl Scope {
                 true,
             );
         }
-        if self.space.as_ref().is_none_or(|site| estimate > site.0) {
+        self.keep_storage(name, line, estimate, traffic, local, false);
+    }
+    fn keep_storage(
+        &mut self,
+        name: &str,
+        line: usize,
+        estimate: Option<Growth>,
+        traffic: Option<Growth>,
+        local: bool,
+        reuse: bool,
+    ) {
+        if !local {
+            self.retained = self.retained.max(estimate);
+        }
+        if self
+            .space
+            .as_ref()
+            .is_none_or(|site| estimate > site.0 || (estimate == site.0 && traffic > self.traffic))
+        {
             self.local_space = local;
+            self.reused_space = reuse;
             self.traffic = traffic;
             self.space = Some((estimate, line, name.to_owned()));
         }
     }
 
+    pub fn retained_items(&self) -> Option<String> {
+        let rank = if self.retained.is_none() && self.local_space {
+            Some(Growth::FIXED)
+        } else {
+            self.retained
+        };
+        rank.map(|g| g.order().replacen('O', "S", 1))
+    }
     pub fn space_traffic(&self) -> Option<String> {
         self.traffic.map(Growth::order)
     }
     pub fn space_basis(&self) -> &'static str {
-        if self.local_space {
+        if self.reused_space {
+            "possible_buffer_reuse"
+        } else if self.local_space {
             "likely_loop_local"
         } else if self.space_rank().is_none() {
             "unknown"
@@ -420,6 +460,16 @@ pub fn scan_with_progress(
         }
     }
     if !cancel.is_cancelled() {
+        direct::compose(&mut result.scopes, &result.graph);
+        if let Some(t) = result.languages.get_mut("Rust") {
+            t.alerts = result
+                .scopes
+                .iter()
+                .filter(|s| s.language == "Rust")
+                .flat_map(|s| &s.findings)
+                .filter(|f| f.attention)
+                .count();
+        }
         result.graph.connect(&result.scopes);
     }
     result
@@ -467,7 +517,7 @@ fn parse_file(
         });
     }
     let mut scopes = match language {
-        Language::Rust => rust_scopes(&text)?,
+        Language::Rust => rust_raw(&text)?,
         Language::Mini => vec![mini_scope(&text, cancel)?],
         Language::Other(d) => trees::scopes(d, &text, cancel)?,
         Language::Text => unreachable!(),
@@ -678,6 +728,13 @@ fn mini_inventory(
 
 #[derive(Default)]
 struct Inventory {
+    types: std::collections::HashMap<String, String>,
+    destinations: std::collections::HashMap<usize, &'static str>,
+    coefficient: Option<usize>,
+    owner: Option<String>,
+    trait_name: Option<String>,
+    nested_module: bool,
+    iteration: iteration::Iteration,
     summaries: std::rc::Rc<lifetime::Summaries>,
     local_sites: std::collections::HashSet<usize>,
     chunk_passes: std::collections::HashSet<usize>,
@@ -691,6 +748,11 @@ struct Inventory {
 }
 
 fn rust_scopes(text: &str) -> Result<Vec<Scope>, String> {
+    let mut rows = rust_raw(text)?;
+    direct::compose(&mut rows, &graph::FileGraph::default());
+    Ok(rows)
+}
+fn rust_raw(text: &str) -> Result<Vec<Scope>, String> {
     let file =
         syn::parse_file(text).map_err(|e| format!("line {} · {e}", e.span().start().line))?;
     Ok(rust_inventory(text, &file, None))
@@ -702,6 +764,7 @@ fn rust_inventory(text: &str, file: &syn::File, selection: Option<Span>) -> Vec<
         selection,
         ..Default::default()
     };
+    inv.iteration.items(file.items.iter());
     inv.current.module = true;
     inv.current.name = "Module items".into();
     inv.current.start = 1;
@@ -732,7 +795,21 @@ impl Inventory {
             selection: self.selection,
             ..Default::default()
         };
+        child.nested_module = self.nested_module || !self.current.module;
         child.summaries = self.summaries.clone();
+        child.iteration = self.iteration.clone();
+        if let Some(owner) = &self.owner {
+            child.types.insert("self".into(), owner.clone());
+        }
+        child.destinations = lifetime::destinations(block);
+        for arg in &sig.inputs {
+            if let syn::FnArg::Typed(t) = arg
+                && let syn::Pat::Ident(id) = &*t.pat
+                && let Some(ty) = collections::type_name(&t.ty)
+            {
+                child.types.insert(id.ident.to_string(), ty);
+            }
+        }
         child.local_sites = lifetime::local_sites(block, &self.summaries);
         child.current.language = "Rust";
         child.current.span = span;
@@ -745,6 +822,9 @@ impl Inventory {
         }
         child.parameter = false;
         child.visit_block(block);
+        child.current.direct.owner = self.owner.clone();
+        child.current.direct.trait_name = self.trait_name.clone();
+        child.current.direct.nested = child.nested_module;
         self.scopes.push(child.current);
         self.scopes.extend(child.scopes);
     }
@@ -789,7 +869,12 @@ impl Inventory {
             "possible recursion"
         } else if matches!(
             name,
-            "map"
+            "min_by"
+                | "max_by"
+                | "min_by_key"
+                | "max_by_key"
+                | "filter_map"
+                | "map"
                 | "filter"
                 | "fold"
                 | "for_each"
@@ -840,6 +925,63 @@ impl Inventory {
 }
 
 impl<'a> Visit<'a> for Inventory {
+    fn visit_block(&mut self, block: &'a syn::Block) {
+        let outer = self.iteration.clone();
+        let types = self.types.clone();
+        self.iteration.enter(block);
+        visit::visit_block(self, block);
+        self.iteration = outer;
+        self.types = types;
+    }
+    fn visit_stmt(&mut self, stmt: &'a syn::Stmt) {
+        if let syn::Stmt::Expr(e, _) = stmt
+            && self.selection.is_none()
+            && self.lazy_result(e)
+        {
+            return;
+        }
+        visit::visit_stmt(self, stmt);
+    }
+    fn visit_local(&mut self, l: &'a syn::Local) {
+        let (pat, ty) = match &l.pat {
+            syn::Pat::Type(t) => (&*t.pat, collections::type_name(&t.ty)),
+            p => (p, None),
+        };
+        if matches!(pat, syn::Pat::Wild(_))
+            && self.selection.is_none()
+            && let Some(init) = &l.init
+            && self.lazy_result(&init.expr)
+        {
+            return;
+        }
+        if let syn::Pat::Ident(p) = pat
+            && let Some(init) = &l.init
+        {
+            let id = p.ident.to_string();
+            let ty = ty.or_else(|| self.receiver_type(&init.expr));
+            if p.mutability.is_none() && self.defer(&id, &init.expr) {
+                self.types.remove(&id);
+                self.visit_pat(&l.pat);
+                return;
+            }
+            visit::visit_local(self, l);
+            self.iteration.forget(&id);
+            self.types.remove(&id);
+            if let Some(ty) = ty {
+                self.types.insert(id, ty);
+            }
+        } else {
+            visit::visit_local(self, l);
+        }
+    }
+    fn visit_expr_closure(&mut self, c: &'a syn::ExprClosure) {
+        let outer = self.growth;
+        if let Some(factor) = self.callback_factor(c) {
+            self.growth = outer.nested(factor);
+        }
+        visit::visit_expr_closure(self, c);
+        self.growth = outer;
+    }
     fn visit_item_mod(&mut self, item: &'a syn::ItemMod) {
         if item.content.is_none() && self.selection.is_none() {
             self.current
@@ -847,7 +989,9 @@ impl<'a> Visit<'a> for Inventory {
                 .push(vec!["self".into(), item.ident.to_string()]);
         }
         let outer = std::mem::take(&mut self.summaries);
+        let nested = std::mem::replace(&mut self.nested_module, true);
         visit::visit_item_mod(self, item);
+        self.nested_module = nested;
         self.summaries = outer;
     }
     fn visit_item_use(&mut self, item: &'a syn::ItemUse) {
@@ -856,10 +1000,31 @@ impl<'a> Visit<'a> for Inventory {
         }
         let line = item.span().start().line;
         self.current.note(line, "use", false);
+        if !self.nested_module {
+            direct::imports(&item.tree, vec![], &mut self.current.direct.imports);
+        }
         graph::use_paths(&item.tree, vec![], &mut self.current.rust_paths);
     }
     fn visit_item_fn(&mut self, f: &'a syn::ItemFn) {
         self.function(&f.sig, &f.block);
+    }
+    fn visit_item_impl(&mut self, item: &'a syn::ItemImpl) {
+        let owner = self.owner.take();
+        let tr = self.trait_name.take();
+        self.owner = collections::type_name(&item.self_ty);
+        self.trait_name = item
+            .trait_
+            .as_ref()
+            .and_then(|(_, p, _)| p.segments.last())
+            .map(|s| s.ident.to_string());
+        visit::visit_item_impl(self, item);
+        self.owner = owner;
+        self.trait_name = tr;
+    }
+    fn visit_item_trait(&mut self, item: &'a syn::ItemTrait) {
+        let owner = self.owner.replace(item.ident.to_string());
+        visit::visit_item_trait(self, item);
+        self.owner = owner;
     }
     fn visit_impl_item_fn(&mut self, f: &'a syn::ImplItemFn) {
         self.function(&f.sig, &f.block);
@@ -880,6 +1045,7 @@ impl<'a> Visit<'a> for Inventory {
     }
     fn visit_pat_ident(&mut self, p: &'a syn::PatIdent) {
         if included(self.selection, p.ident.span().byte_range()) {
+            self.current.direct.bindings.insert(p.ident.to_string());
             self.current.bindings += 1;
             self.current.mutable += usize::from(p.mutability.is_some() && p.by_ref.is_none());
             let role = if self.parameter {
@@ -919,6 +1085,17 @@ impl<'a> Visit<'a> for Inventory {
         if !included(self.selection, m.path.span().byte_range()) {
             return;
         }
+        if self.vector(m) {
+            return;
+        }
+        if iteration::simple_matches(m) {
+            self.current.note(
+                m.span().start().line,
+                "assume standard matches! with literal patterns",
+                false,
+            );
+            return;
+        }
         self.current.unknown = true;
         self.current
             .note(m.span().start().line, "macro · unexpanded", true);
@@ -928,6 +1105,7 @@ impl<'a> Visit<'a> for Inventory {
             return;
         }
         let line = e.span().start().line;
+        let old_coefficient = self.coefficient;
         let enclosing = (self.depth, self.growth, self.unknown_bound);
         let start = e.span().byte_range().start;
         let keyword = match e {
@@ -941,6 +1119,10 @@ impl<'a> Visit<'a> for Inventory {
         let keyword_selected = included(self.selection, keyword);
         match e {
             Expr::ForLoop(_) | Expr::While(_) | Expr::Loop(_) if keyword_selected => {
+                let pass = match e {
+                    Expr::ForLoop(f) => self.iterable(&f.expr),
+                    _ => None,
+                };
                 self.depth += 1;
                 let s = &mut self.current;
                 s.loops += 1;
@@ -953,35 +1135,20 @@ impl<'a> Visit<'a> for Inventory {
                     {
                         (Some(Growth::FIXED), "disjoint chunks · one aggregate pass")
                     }
+                    Expr::ForLoop(_) if let Some((factor, _)) = pass => (
+                        Some(factor),
+                        if factor == Growth::FIXED {
+                            "fixed bound"
+                        } else {
+                            "assume iterator source scales with input"
+                        },
+                    ),
                     Expr::ForLoop(f) => match &*f.expr {
                         Expr::Range(r) if r.end.is_none() => (None, "open range"),
-                        Expr::Range(r)
-                            if [&r.start, &r.end].iter().all(|b| {
-                                b.as_deref().is_none_or(|v| matches!(v, Expr::Lit(_)))
-                            }) =>
-                        {
-                            growth::FIXED
-                        }
-                        Expr::Range(r)
-                            if r.start
-                                .as_deref()
-                                .is_some_and(|v| matches!(v, Expr::Lit(_))) =>
-                        {
-                            r.end
-                                .as_deref()
-                                .and_then(|v| v.span().source_text())
-                                .map_or(growth::LINEAR, |end| growth::product(&end))
-                        }
-                        Expr::Array(_) => growth::FIXED,
                         Expr::MethodCall(m) if m.method == "cycle" => (None, "unbounded cycle"),
                         _ => growth::LINEAR,
                     },
-                    Expr::While(w) if w.body.stmts.len() == 1 => {
-                        let cond = w.cond.span().source_text().unwrap_or_default();
-                        let update = w.body.stmts[0].span().source_text().unwrap_or_default();
-                        growth::counter(&cond, &update, None)
-                    }
-                    _ => growth::UNKNOWN,
+                    _ => bounds::estimate(e, &self.iteration),
                 };
                 let estimate = if self.unknown_bound {
                     (None, "unknown enclosing bound")
@@ -989,17 +1156,31 @@ impl<'a> Visit<'a> for Inventory {
                     estimate
                 };
                 self.unknown_bound = estimate.0.is_none();
-                self.growth =
-                    s.account(self.growth, estimate, line, format!("depth {}", self.depth));
+                let mut context = format!("depth {}", self.depth);
+                if let Some((_, Some(n))) = pass {
+                    context.push_str(&format!(" · source size {n}"));
+                    self.coefficient = self.coefficient.unwrap_or(1).checked_mul(n);
+                }
+                if let Some(k) = self.coefficient
+                    && let Some(g) = estimate.0
+                {
+                    let order = self.growth.nested(g).order();
+                    context.push_str(&format!(" · {k} × {}", &order[2..order.len() - 1]));
+                }
+                self.growth = s.account(self.growth, estimate, line, context);
                 // The iterable is constructed once, before entering the loop.
                 if let Expr::ForLoop(f) = e {
+                    let coefficient = self.coefficient;
                     let inner = (self.depth, self.growth, self.unknown_bound);
+                    self.coefficient = old_coefficient;
                     (self.depth, self.growth, self.unknown_bound) = enclosing;
                     self.visit_expr(&f.expr);
                     (self.depth, self.growth, self.unknown_bound) = inner;
+                    self.coefficient = coefficient;
                     self.chunk_passes.extend(lifetime::chunk_passes(f));
                     self.visit_pat(&f.pat);
                     self.visit_block(&f.body);
+                    self.coefficient = old_coefficient;
                     (self.depth, self.growth, self.unknown_bound) = enclosing;
                     return;
                 }
@@ -1020,21 +1201,73 @@ impl<'a> Visit<'a> for Inventory {
                 if let Expr::Path(p) = &*c.func
                     && let Some(id) = p.path.segments.last()
                 {
+                    if !self.nested_module && self.selection.is_none() {
+                        let mut path: Vec<_> = p
+                            .path
+                            .segments
+                            .iter()
+                            .map(|s| s.ident.to_string())
+                            .collect();
+                        if let Some(q) = &p.qself
+                            && let Some(ty) = collections::type_name(&q.ty)
+                        {
+                            path.insert(0, ty);
+                        }
+                        if path[0] == "Self"
+                            && let Some(ty) = self.types.get("self")
+                        {
+                            path[0] = ty.clone();
+                        }
+                        self.current.direct.sites.push((path, self.growth, line));
+                    }
                     self.call(line, &id.ident.to_string(), false, false);
                 } else {
                     self.current.calls += 1;
                 }
             }
-            Expr::MethodCall(c) if included(self.selection, c.method.span().byte_range()) => self
-                .call(
-                    c.method.span().start().line,
-                    &c.method.to_string(),
-                    true,
-                    self.depth > 0
-                        && self
-                            .local_sites
-                            .contains(&c.method.span().byte_range().start),
-                ),
+            Expr::MethodCall(c) if included(self.selection, c.method.span().byte_range()) => {
+                let name = c.method.to_string();
+                if name == "collect" || name == "to_vec" {
+                    let pos = c.method.span().byte_range().start;
+                    self.storage_evidence(
+                        pos,
+                        c.method.span().start().line,
+                        self.local_sites.contains(&pos),
+                    );
+                }
+                if !self.collection(c, &name) && !self.iterator_call(c, &name) {
+                    // Zero-argument chain() and take() occur on non-iterator types.
+                    if c.args.len() == 1
+                        && matches!(name.as_str(), "flat_map" | "zip" | "chain" | "take")
+                    {
+                        self.current.unknown = true;
+                        self.current.note(
+                            c.method.span().start().line,
+                            format!("Unknown · unresolved {name} iterator source"),
+                            true,
+                        );
+                    }
+                    if self.selection.is_none()
+                        && !self.nested_module
+                        && let Some(ty) = self.receiver_type(&c.receiver)
+                    {
+                        self.current.direct.sites.push((
+                            vec![ty, name.clone()],
+                            self.growth,
+                            c.method.span().start().line,
+                        ));
+                    }
+                    self.call(
+                        c.method.span().start().line,
+                        &name,
+                        true,
+                        self.depth > 0
+                            && self
+                                .local_sites
+                                .contains(&c.method.span().byte_range().start),
+                    );
+                }
+            }
             Expr::Binary(b) => self.operation(b.op.span(), "binary operator"),
             Expr::Unary(u) => self.operation(u.op.span(), "unary operator"),
             Expr::Assign(a) => self.operation(a.eq_token.span, "assignment"),
@@ -1048,6 +1281,7 @@ impl<'a> Visit<'a> for Inventory {
             _ => {}
         }
         visit::visit_expr(self, e);
+        self.coefficient = old_coefficient;
         (self.depth, self.growth, self.unknown_bound) = enclosing;
     }
 }
@@ -1236,13 +1470,15 @@ mod tests {
             fn linear(n:usize){ for i in 0..n {} for j in 0..n {} }
             fn opaque(){while check() {}}
             fn recur(){recur();}
-            fn hidden(){v.iter().map(|x|x).collect();}
+            fn hidden(){v.iter().map(|x|x).collect();} fn opaque_iter(){stream.map(|x|x).collect();}
         "#,
         )
         .unwrap();
         assert_eq!(
             scopes.iter().map(Scope::complexity).collect::<Vec<_>>(),
-            ["O(n²)", "O(1)", "O(n)", "Unknown", "Unknown", "Unknown"]
+            [
+                "O(n²)", "O(1)", "O(n)", "Unknown", "Unknown", "O(n)", "Unknown"
+            ]
         );
         assert_eq!(
             (
